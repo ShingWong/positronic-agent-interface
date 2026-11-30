@@ -1,0 +1,711 @@
+# PEEP + pai-core — machine-readable invariants
+# Source of truth for the prose: docs/INVARIANTS.md
+# Status vocabulary: proposed | specified | implemented | tested | hardened | frozen
+# `hardened` appears nowhere: no claim has a full green CI evidence set.
+spec: peep-pai-core
+version: 0.1.0
+date: 2026-11-30
+owner: PEEP owner-agent
+license: AGPL-3.0-or-later OR LicenseRef-Commercial
+brain: positronic-agent-interface
+brain_uuid: 99acf2cc-b0ed-4008-8b08-c3f72bd24bb3
+brain_query_result: empty at time of writing (info ok, recall total=0)
+
+sources:
+  wire: api-spec.md
+  server: positronic_ai/
+  core: pai-core/src/
+  tests_python: tests/
+  tests_core: pai-core/tests/
+  engine: "memeng (positronic-engram) v0.3.1"
+  engine_note: >
+    The handover brief says sure-store owns the engine contract. No sure-store
+    reference exists in this checkout; the dependency is memeng v0.3.1. See
+    OPEN-PEEP-001.
+
+status_legend:
+  specified: contract stated, not fully enforced
+  implemented: code enforces, no direct test
+  tested: executable test exists and passed locally or runs in CI
+  hardened: not used here
+
+evidence_runs:
+  date: 2026-11-30
+  python:
+    - command: "pytest -q tests/test_peep_conformance.py tests/test_recall.py tests/test_recall_superseded.py tests/test_ingest.py tests/test_ingest_kind_dedup.py tests/test_objects.py"
+      result: "25 passed"
+    - command: "pytest -q tests/test_auto.py"
+      result: "12 passed"
+    - command: "pytest -q tests/test_archive.py tests/test_ingest_kind_dedup.py"
+      result: "22 passed, 1 failed (ModuleNotFoundError: boto3; dependency, not behaviour)"
+  pai_core:
+    command: "npm ci && npm test"
+    result: "42 passed, 1 skipped (sqlite-wasm durable reopen; Turso ran)"
+  not_run:
+    - "FastAPI-dependent tests (fastapi absent here; they run in CI)"
+  ci_note: "ci.yml runs pytest only; pai-core is locally green but not CI-backed"
+
+invariants:
+  - id: PEEP-001
+    title: Stable verb and route set
+    statement: >
+      The CLI verb set and HTTP route table are stable. Adding a verb is
+      additive; removing or renaming a verb/route is a breaking change that
+      requires a PEEP version bump.
+    type: compat
+    enforcement:
+      - positronic_ai/cli.py:OPS (19 verbs)
+      - positronic_ai/server/app.py route table
+    evidence:
+      - api-spec.md
+      - tests/test_cli.py
+    status: specified
+    enforced: true
+    failure: unknown verb exits 1 / unknown route 404
+
+  - id: PEEP-002
+    title: Unknown verb fails closed
+    statement: >
+      An unknown CLI verb exits non-zero and prints usage. It must never
+      dispatch a fallback verb or a partial action.
+    type: safety
+    enforcement:
+      - positronic_ai/cli.py:260-262
+    evidence:
+      - tests/test_cli.py
+    status: implemented
+    enforced: true
+    failure: usage on stderr, exit 1
+
+  - id: PEEP-003
+    title: Typed fail-closed error envelope
+    statement: >
+      A malformed or unknown request fails closed with one stable, typed error
+      envelope, performs no partial write, and never silently applies a
+      default. The repo does not satisfy this uniformly today: CLI uses free
+      strings, HTTP mixes 404/422 with 200+{error}.
+    type: safety
+    enforcement:
+      - positronic_ai/cli.py:266-268
+      - positronic_ai/server/app.py:105-110
+    evidence:
+      - positronic_ai/server/app.py:105-110
+    status: specified
+    enforced: false
+    failure: 404/422 or 200+error; no single code
+
+  - id: PEEP-004
+    title: JSON-serializable results, no leaked objects
+    statement: >
+      Every successful verb result is JSON-serializable and contains no
+      exception object, database handle, or secret.
+    type: safety
+    enforcement:
+      - positronic_ai/cli.py:245-251
+      - FastAPI response serialization
+    evidence:
+      - tests/test_peep_conformance.py
+      - tests/test_cli.py
+    status: tested
+    enforced: true
+    failure: serialization error surfaces as verb failure
+
+  - id: PEEP-005
+    title: Strictly monotonic tau per brain
+    statement: >
+      tau is strictly monotonic per brain for every accepted write. A rejected
+      or duplicate write must not advance it. The server increment is
+      engine-owned; pai-core adds a fixed 0.1.
+    type: correctness
+    enforcement:
+      - memeng.new_event (server)
+      - pai-core/src/store.ts:146-149 (nextTau)
+    evidence:
+      - tests/test_peep_conformance.py::test_peep_recall_hit_has_time_vector
+      - pai-core/tests/store-conformance.test.ts:165-178
+    status: tested
+    enforced: true
+    failure: engine error; no write
+
+  - id: PEEP-006
+    title: Unique, stable episode identity
+    statement: >
+      episode_id is unique within a brain and stable for the lifetime of the
+      episode. Re-reading an episode never re-mints its id.
+    type: correctness
+    enforcement:
+      - memeng episode id
+      - pai-core/src/store.ts:72-80 (crypto.randomUUID)
+    evidence:
+      - pai-core/tests/store-conformance.test.ts:111-128
+      - tests/test_ingest_kind_dedup.py
+    status: tested
+    enforced: true
+    failure: none expected; collision would merge federation hits
+
+  - id: PEEP-007
+    title: Deterministic fusion ordering
+    statement: >
+      For a fixed ordered brain list and a fixed per-brain hit order, fusion
+      output is deterministic. Ties have an explicit documented tiebreak.
+      Today no tiebreak is documented; Python's stable sort preserves
+      insertion order.
+    type: correctness
+    enforcement:
+      - positronic_ai/ops/recall.py:128 (sort by -rrf_score)
+    evidence:
+      - tests/test_recall.py:100-110
+    status: specified
+    enforced: false
+    failure: tie order may change across engine versions
+
+  - id: PEEP-008
+    title: Hard brain-wide message-id dedupe
+    statement: >
+      A normalized non-empty message_id is a hard gate over the whole brain,
+      checked for every event kind and before expensive extraction and before
+      any write, regardless of intervening events. Normalization is trim plus
+      stripping one outer pair of angle brackets.
+    type: safety
+    enforcement:
+      - positronic_ai/ops/ingest.py:35-54 (normalize + _dup_result)
+      - positronic_ai/ops/ingest.py:89-94 (gate before write)
+      - positronic_ai/ops/ingest.py:57-75 (find_duplicate)
+      - pai-core/src/store.ts:163-167 (indexed lookup)
+    evidence:
+      - tests/test_ingest_kind_dedup.py::test_message_kind_dedupes_on_message_id
+      - tests/test_ingest_kind_dedup.py::test_consolidation_kind_dedupes_on_message_id
+      - pai-core/tests/store-conformance.test.ts:111-128
+    status: tested
+    enforced: true
+    failure: duplicate verdict; no write, no counter advance
+
+  - id: PEEP-009
+    title: Scoped body dedupe
+    statement: >
+      Body dedupe applies only when kind='message', dedupe is enabled, no
+      message_id is present, and the body equals the most recent episode of
+      the same role. It must never dedupe across roles or kinds.
+    type: safety
+    enforcement:
+      - positronic_ai/ops/ingest.py:96-106
+    evidence:
+      - tests/test_auto.py:59-79
+      - tests/test_auto.py:154-163
+    status: tested
+    enforced: true
+    failure: duplicate verdict; no write, no counter advance
+
+  - id: PEEP-010
+    title: Skipped writes do not advance counters
+    statement: >
+      A duplicate, hard-gate, or live=false write does not advance
+      counters.since_consolidate or counters.since_prune and does not trigger
+      auto-consolidate or auto-prune.
+    type: correctness
+    enforcement:
+      - positronic_ai/ops/ingest.py:89-106
+      - positronic_ai/ops/ingest.py:174-175
+    evidence:
+      - tests/test_auto.py (accepted-write counters)
+      - code order (early return before _advance_counters)
+    status: implemented
+    enforced: true
+    failure: none; no counter mutation
+
+  - id: PEEP-011
+    title: Federated hits carry source brain
+    statement: >
+      Every federated recall hit carries the source brain name. If two brains
+      return the same episode_id, they merge into one hit with summed RRF.
+    type: safety
+    enforcement:
+      - positronic_ai/ops/recall.py:112-122
+    evidence:
+      - tests/test_recall.py:100-110
+    status: tested
+    enforced: true
+    failure: a failing brain is skipped; hits keep their own brain tag
+
+  - id: PEEP-012
+    title: RRF fusion is reciprocal-rank
+    statement: >
+      Fusion is score(e) = sum over brains b of 1/(60 + rank_b(e)) with
+      0-based rank. Results are sorted descending and truncated to k only
+      after fusion. Raw scores from different engines must never be summed.
+    type: correctness
+    enforcement:
+      - positronic_ai/ops/recall.py:112-129
+    evidence:
+      - tests/test_recall.py:100-110
+      - tests/test_peep_conformance.py
+    status: tested
+    enforced: true
+    failure: skip failing brain, fuse the rest
+
+  - id: PEEP-013
+    title: Federation never writes content cross-brain
+    statement: >
+      A federated read must never write episode content into a brain it is not
+      reading. recall/ask call only activate/SELECT and skip a brain that
+      raises. Opening a store may run idempotent schema DDL; that is not an
+      episode write but is still a file write.
+    type: safety
+    enforcement:
+      - positronic_ai/ops/recall.py:109-111
+      - positronic_ai/ops/recall.py:139-141
+      - positronic_ai/ops/ask.py:62-64
+    evidence:
+      - tests/test_isolation.py
+    status: implemented
+    enforced: true
+    failure: skip + warning log; never a cross-brain write
+
+  - id: PEEP-014
+    title: Local/remote parity or explicit divergence
+    statement: >
+      pai-core and the server return the same shape for shared operations, or
+      the divergence is explicitly enumerated. Today only pure decision
+      functions are parity-tested; data-plane shapes diverge (D1-D11 in
+      docs/INVARIANTS.md 5.1).
+    type: compat
+    enforcement:
+      - pai-core/tests/parity.test.ts (pure fns only)
+    evidence:
+      - pai-core/tests/parity.test.ts
+    status: specified
+    enforced: false
+    failure: a consumer cannot use one parser for both
+
+  - id: PEEP-015
+    title: Single-source schema, explicit dialect
+    statement: >
+      Each storage engine has one schema source and its dialect differences
+      are explicit, not hidden. pai-core currently duplicates the episode DDL
+      across engine-sqlite.ts and engine-turso.ts; the server schema is owned
+      by memeng.
+    type: compat
+    enforcement:
+      - pai-core/src/engine-sqlite.ts:31-59
+      - pai-core/src/engine-turso.ts:51-85
+    evidence:
+      - pai-core/tests/store-conformance.test.ts
+    status: specified
+    enforced: false
+    failure: schema drift between engines
+
+  - id: PEEP-016
+    title: Authentication and authorization before access
+    statement: >
+      No read or write may occur before the caller is authenticated and
+      authorized for the requested brain. An unauthenticated caller must not
+      list, read, write, tag, or delete a brain. This is NOT implemented:
+      there is no auth dependency, middleware, key check, session, or tenant
+      identity. CORS is wildcard with credentials.
+    type: security
+    enforcement:
+      - NONE
+    evidence:
+      - positronic_ai/server/app.py (whole file)
+      - positronic_ai/server/app.py:195-200 (CORS)
+    status: specified
+    enforced: false
+    failure: unauthenticated full read/write on the bound interface
+
+  - id: PEEP-017
+    title: Fail-closed brain isolation pin
+    statement: >
+      A pinned mail server serves exactly one brain. Client-supplied brain
+      names are ignored. A pin that is set but sanitizes to nothing refuses
+      rather than fanning out across every configured brain. An explicit empty
+      brain list means "read none".
+    type: security
+    enforcement:
+      - positronic_ai/server/app.py:91-131
+      - positronic_ai/server/app.py:328-392
+      - positronic_ai/ops/ask.py:46-50
+    evidence:
+      - tests/test_isolation.py
+    status: tested
+    enforced: true
+    failure: "error=mail brain misconfigured; read none"
+
+  - id: PEEP-018
+    title: No secret leakage
+    statement: >
+      remote_key and S3 credentials never appear in a verb response or an
+      application log. remote_key is masked unless show_secrets is requested.
+    type: security
+    enforcement:
+      - positronic_ai/ops/config.py:33-45
+      - S3 credentials read from env only (archive.py:104-117)
+    evidence:
+      - positronic_ai/ops/config.py
+      - grep: no body/subject/sender logging
+    status: implemented
+    enforced: true
+    failure: not applicable
+
+  - id: PEEP-019
+    title: Explicit, enforced retention policy
+    statement: >
+      Retention is an explicit per-brain profile (balanced|archival|long_term|
+      short_term), validated on load and save. archival requires confirm.
+      live=false disables message ingest and prune.
+    type: safety
+    enforcement:
+      - positronic_ai/config.py:29,65-111
+      - positronic_ai/ops/config.py:70-74
+      - positronic_ai/ops/ingest.py:82-83
+      - positronic_ai/ops/prune.py
+    evidence:
+      - tests/test_config.py
+      - tests/test_auto.py
+      - tests/test_prune.py
+    status: tested
+    enforced: true
+    failure: ValueError on unknown profile; archival warning without confirm
+
+  - id: PEEP-020
+    title: Archive immutability is proven, not assumed
+    statement: >
+      archived=true is returned only when the envelope and every attachment
+      have an unexpired Object Lock verified by head_object. A missing or
+      expired lock yields archived=false with a reason. Any lock mode passes;
+      COMPLIANCE is not required today.
+    type: safety
+    enforcement:
+      - positronic_ai/archive.py:120-140 (_lock_proof)
+      - positronic_ai/archive.py:195-211
+    evidence:
+      - tests/test_archive.py:73-124
+    status: tested
+    enforced: true
+    failure: archived false + lock_proof/att_locks reason
+
+  - id: PEEP-021
+    title: Archive refs bounded and content-free in logs
+    statement: >
+      Archive keys are bounded, path-safe segments; re-archiving the same mail
+      is idempotent; archive references never place mail body text in logs.
+      Keys embed brain, date, message-id slug, id digest and filenames; they do
+      not embed the body.
+    type: privacy
+    enforcement:
+      - positronic_ai/archive.py:57-82
+      - positronic_ai/archive.py:143-211
+    evidence:
+      - tests/test_archive.py:129-170
+      - grep: no content logging
+    status: tested
+    enforced: true
+    failure: not applicable; archive errors reported by reason
+
+  - id: PEEP-022
+    title: Read-only raw SQL
+    statement: >
+      query --sql accepts exactly one read-only statement (SELECT,
+      WITH...SELECT, EXPLAIN, PRAGMA). Anything else, including multiple
+      statements and write keywords, is refused before execution.
+    type: safety
+    enforcement:
+      - positronic_ai/ops/query.py:62-83
+      - positronic_ai/ops/query.py:230-239
+    evidence:
+      - tests/test_query.py
+    status: tested
+    enforced: true
+    failure: ValueError; no statement executed
+
+  - id: PEEP-023
+    title: Upload and extraction bounds
+    statement: >
+      Uploads are bounded: at most 3 attachments, at most 8 MiB decoded each,
+      at most 12 MiB encoded each, at most 50000 chars of extracted text per
+      mail, filename at most 120 chars. Archive caps are 8 MiB per attachment
+      and 16 MiB per mail.
+    type: safety
+    enforcement:
+      - positronic_ai/server/app.py:49-66,236-297
+      - positronic_ai/archive.py:53-54
+    evidence:
+      - tests/test_server_ingest.py
+      - tests/test_archive.py
+    status: tested
+    enforced: true
+    failure: part skipped; ingest continues; skipped/reason reported
+
+  - id: PEEP-024
+    title: Pinned engram tag and embed-profile integrity
+    statement: >
+      engram_tag is pinned and reported. A brain's embedding profile is stored
+      in its meta table; a silent model or dimension change is refused rather
+      than corrupting retrieval.
+    type: compat
+    enforcement:
+      - positronic_ai/config.py:31
+      - positronic_ai/engine.py:91-160
+    evidence:
+      - tests/test_config.py
+      - tests/test_embed_profiles.py
+    status: tested
+    enforced: true
+    failure: ValueError before any write
+
+  - id: PEEP-025
+    title: Dual license and CLA
+    statement: >
+      The software is AGPL-3.0-or-later OR a commercial waiver. Every
+      contribution requires the CLA (copyright assignment with AGPL license
+      back), which preserves the dual-license option.
+    type: licensing
+    enforcement:
+      - LICENSE
+      - pyproject.toml:9
+      - pai-core/package.json:5
+      - per-file dual-license headers
+    evidence:
+      - CLA.md
+      - LICENSE
+    status: implemented
+    enforced: true
+    failure: not applicable
+
+  - id: PEEP-026
+    title: User-role capture gate
+    statement: >
+      capture_user=false (the documented default) must prevent user-role
+      messages from being stored. NOT ENFORCED: ops.ingest.run stores any role
+      and never reads capture_user; the flag is only validated and persisted.
+    type: privacy
+    enforcement:
+      - NONE in the ingest path
+    evidence:
+      - positronic_ai/config.py:36,109-111 (validation only)
+      - positronic_ai/ops/ingest.py (no capture_user read)
+    status: specified
+    enforced: false
+    failure: user-role content is stored despite capture_user=false
+
+  - id: PAI-001
+    title: Pure ingest planner
+    statement: >
+      planIngest is pure: it decides dedupe shape, conversion, table routing,
+      threat and features and writes nothing. Hosts execute the plan.
+    type: safety
+    enforcement:
+      - pai-core/src/ingest.ts:87-153
+    evidence:
+      - pai-core/tests/ingest.test.ts
+    status: implemented
+    enforced: true
+    failure: returns a plan; host owns I/O
+
+  - id: PAI-002
+    title: Message-id normalization parity
+    statement: >
+      normalizeMessageId matches the server exactly: trim, strip one outer
+      angle-bracket pair, return empty for falsy input.
+    type: compat
+    enforcement:
+      - pai-core/src/messageId.ts:29-36
+      - positronic_ai/ops/ingest.py:35-42
+    evidence:
+      - pai-core/tests/parity.test.ts:94-101
+    status: tested
+    enforced: true
+    failure: empty string for falsy input
+
+  - id: PAI-003
+    title: Core hard message-id dedupe
+    statement: >
+      LocalBrain.ingest checks the message_id index before insert and returns
+      the original episode_id on a duplicate.
+    type: safety
+    enforcement:
+      - pai-core/src/store.ts:163-167
+    evidence:
+      - pai-core/tests/store.test.ts:92-113
+      - pai-core/tests/store-conformance.test.ts:111-128
+    status: tested
+    enforced: true
+    failure: duplicate true; no insert
+
+  - id: PAI-004
+    title: Core tau and brain identity
+    statement: >
+      LocalBrain tau resumes from MAX(tau) on open and increases monotonically;
+      brain_uuid is stable across reopen on a durable engine.
+    type: correctness
+    enforcement:
+      - pai-core/src/store.ts:102-119
+      - pai-core/src/store.ts:146-149
+    evidence:
+      - pai-core/tests/store-conformance.test.ts:165-178
+    status: tested
+    enforced: true
+    failure: brain not open throws
+
+  - id: PAI-005
+    title: Engine conformance across backends
+    statement: >
+      Every shipped engine passes the same conformance behaviours: open with
+      its backend, dedupe, recall over subject/body/sender, threat tagging,
+      and reopen when durable.
+    type: compat
+    enforcement:
+      - pai-core/src/db.ts (BrainEngine port)
+      - pai-core/src/engine-sqlite.ts
+      - pai-core/src/engine-turso.ts
+    evidence:
+      - pai-core/tests/store-conformance.test.ts
+    status: tested
+    enforced: true
+    failure: engine is pass/fail; Turso skipped when not installed
+
+  - id: PAI-006
+    title: Core recall shape
+    statement: >
+      LocalBrain.recall returns episode_id, subject, snippet, message_id,
+      sender, threat_tag, tau, wall and rrf_score, with FTS input sanitized of
+      quotes and asterisks.
+    type: compat
+    enforcement:
+      - pai-core/src/store.ts:201-218
+    evidence:
+      - pai-core/tests/store.test.ts
+    status: implemented
+    enforced: true
+    failure: empty query returns empty results
+
+  - id: PAI-007
+    title: Core SQL tool guard
+    statement: >
+      The query_brain_sql tool accepts only a single SELECT. Multi-statement
+      and non-SELECT input is refused with a refusal string, not executed.
+    type: safety
+    enforcement:
+      - pai-core/src/skill.ts:266-270
+    evidence:
+      - pai-core/tests/skill.test.ts:57-73
+    status: tested
+    enforced: true
+    failure: "Only single read-only SELECT statements allowed."
+
+  - id: PAI-008
+    title: Core bounds
+    statement: >
+      Core bounds hold: recall k at most 200, at most 30 formatted episodes,
+      at most 4 full bodies, at most 3 attachments, chunk at most 7000 chars
+      (hard cut at 2x), compose recipients at most 50.
+    type: safety
+    enforcement:
+      - pai-core/src/skill.ts:258,214,233
+      - pai-core/src/ingest.ts:112
+      - pai-core/src/chunk.ts:35-77
+      - pai-core/src/compose.ts:290-296
+    evidence:
+      - pai-core/tests/ingest.test.ts (partial)
+    status: implemented
+    enforced: true
+    failure: values clamped or refused
+
+  - id: PAI-009
+    title: No runtime network and minimal deps
+    statement: >
+      pai-core makes no runtime network calls and has only sqlite-wasm as a
+      runtime dependency; Turso is an optional peer. Hosts provide storage and
+      transport.
+    type: safety
+    enforcement:
+      - pai-core/package.json:36-46
+    evidence:
+      - pai-core/package.json
+    status: implemented
+    enforced: true
+    failure: host must supply engine/transport
+
+  - id: PAI-010
+    title: Core dual-license headers
+    statement: >
+      Every pai-core source file carries the dual-license header and the
+      package declares the same SPDX expression.
+    type: licensing
+    enforcement:
+      - per-file headers
+      - pai-core/package.json:5
+    evidence:
+      - pai-core/src/*.ts
+    status: implemented
+    enforced: true
+    failure: not applicable
+
+open_items:
+  - id: OPEN-PEEP-001
+    question: Is sure-store a rename/successor of memeng, or a different engine? Resolve before quoting sure-store facts.
+    owner: architecture
+    due: before next spec revision
+    severity: high
+  - id: OPEN-PEEP-002
+    question: Where is the PEEP RFC and its version? "Level 1" exists only in a test docstring. Add a versioned wire doc and api_version.
+    owner: PEEP owner
+    due: next revision
+    severity: high
+  - id: OPEN-PEEP-003
+    question: Publish the brain_version/schema_version migration and rollback runbook (currently engine-internal).
+    owner: engine owner
+    due: before 1.0
+    severity: medium
+  - id: OPEN-PEEP-004
+    question: Define a migration path between pai-core sqlite-wasm and Turso stores, or state no migration and re-ingest.
+    owner: pai-core owner
+    due: before host GA
+    severity: medium
+  - id: OPEN-PEEP-005
+    question: Design authn/authz (API key vs session vs proxy identity), per-tenant brain scoping, deny-by-default.
+    owner: security
+    due: blocking any network deploy
+    severity: critical
+  - id: OPEN-PEEP-006
+    question: Produce third-party notices/SBOM and confirm AGPL compatibility for commercial distribution.
+    owner: licensing
+    due: before commercial ship
+    severity: high
+  - id: OPEN-PEEP-007
+    question: Should archived=true require COMPLIANCE rather than any unexpired mode? GOVERNANCE passes _lock_proof today.
+    owner: archive owner
+    due: before compliance claims
+    severity: high
+  - id: OPEN-PEEP-008
+    question: capture_user is documented as a privacy gate but never read. Fix the read path or correct the docs.
+    owner: ingest owner
+    due: next patch
+    severity: high
+  - id: OPEN-PEEP-009
+    question: Add a data-shape parity suite for ingest/duplicate/recall (D1-D3) against golden fixtures.
+    owner: PEEP owner
+    due: next revision
+    severity: high
+  - id: OPEN-PEEP-010
+    question: Cap HTTP body size, recall.k, federation fan-out; add explicit embed/vision/S3 timeouts.
+    owner: server owner
+    due: next patch
+    severity: high
+  - id: OPEN-PEEP-011
+    question: Freeze the RRF tiebreak (e.g. (-score, episode_id, brain)) and test it.
+    owner: recall owner
+    due: next revision
+    severity: medium
+  - id: OPEN-PEEP-012
+    question: Decide whether federation may open stores with idempotent DDL or must open strictly read-only.
+    owner: engine owner
+    due: next revision
+    severity: medium
+
+  - id: OPEN-PEEP-013
+    question: >
+      CI test_recall_superseded_and_counts_live_only fails on main bca235c
+      while local memeng 0.3.1 passes. Identify the git-tag/PyPI divergence or
+      fix superseded filtering, then re-run the suite.
+    owner: PEEP
+    due: 2026-12-15
