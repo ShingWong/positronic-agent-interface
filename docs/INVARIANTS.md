@@ -2,7 +2,7 @@
 
 > Status: specified (not hardened; see §10)
 > Owner: PEEP owner-agent · Version: 0.1.1 · License: AGPL-3.0-or-later OR LicenseRef-Commercial
-> Depends on: `memeng` (positronic-engram) `v0.3.1`; SQLite/Turso storage · Consumers: email plugin, opencode/claude plugins, management, mobile/web clients, sure-mail
+> Depends on: `memeng` (positronic-engram) pinned at `54363da` (v0.3.1 + superseded-retrieval fix); SQLite/Turso storage · Consumers: email plugin, opencode/claude plugins, management, mobile/web clients, sure-mail
 > Brain: `positronic-agent-interface` (`positronic_* --dir <agent-interface checkout>`)
 
 > **Evidence rule for this document.** `hardened` is used nowhere. `tested`
@@ -63,9 +63,10 @@ fused and returned is well-defined.
 > **Naming discrepancy (must be resolved, not papered over).** The handover
 > brief says “`sure-store` owns the engine contract; `pai-core` owns the brain
 > schema.” A repo-wide search finds **no** `sure-store` reference. The actual
-> dependency is `memeng @ git+…/positronic-engram.git@v0.3.1`, imported as
-> `memeng.engine` / `memeng.store` / `memeng.models`. This spec therefore
-> records `memeng v0.3.1` as the engine of record and files
+> dependency is `memeng @ git+…/positronic-engram.git@54363da` (v0.3.1 +
+> the superseded-retrieval fix), imported as `memeng.engine` /
+> `memeng.store` / `memeng.models`. This spec therefore records `memeng` as
+> the engine of record and files
 > `OPEN-PEEP-001`. Any “sure-store fact” in a downstream doc is unverified
 > until that link is established.
 
@@ -115,8 +116,8 @@ with 200+`error`. This is PEEP-003, status `specified (NOT enforced)`.
 
 ### 4.3 Versioning
 
-- `ENGRAM_TAG = "v0.3.1"` (`config.py:31`); `pyproject.toml` pins
-  `memeng @ …@v0.3.1`.
+- `ENGRAM_TAG = "v0.3.1"` (`config.py:31`) is the stamped brain tag;
+  `pyproject.toml` pins `memeng @ …@54363da` (v0.3.1 + retrieval fix).
 - `positronic_ai.__version__ = "0.1.0"`; `pai-core` package `0.1.1`;
   FastAPI `version="0.1.0"`.
 - `info` returns `{version, engram_tag, brains, tiers}`; `update --check`
@@ -378,8 +379,9 @@ default tenant (today it is — PEEP-016).
 
 ## 9. Compatibility and migration
 
-- **Engine pin:** `memeng v0.3.1`. Bumping it is a deliberate, reviewed change;
-  `update --check` surfaces `engramTagDiff`.
+- **Engine pin:** `memeng` at commit `54363da` (v0.3.1 + the superseded-
+  retrieval fix). Bumping it is a deliberate, reviewed change; `update
+  --check` surfaces `engramTagDiff`.
 - **Distributions:** `positronic_ai 0.1.0`, `pai-core 0.1.1`. They version
   independently; there is no shared wire version, so a consumer must pin both.
 - **Brain identity:** `meta.brain_uuid` is minted at init/adopt and preserved
@@ -456,4 +458,5 @@ in this document is `tested`.
 |---|---|---|
 | 2026-11-30 | Initial invariant spec from repo evidence; brain empty (0 recalls); no `sure-store` found; auth/parity/privacy gaps recorded. | 0.1.0 |
 | 2026-12-01 | `OPEN-PEEP-013` closed. Root cause was the dependency pin, not the filter: `memeng@v0.3.1` predates the retrieval fix. Pinned to `54363da`; CI green at `147abab`; a clean venv with `POSITRONIC_BGE_URL=off` gives 252 passed, 3 skipped. | 0.1.1 |
+| 2026-12-01 | Handover and engine-pin references refreshed for the real checkout; no invariant changed. | 0.1.1 |
 

@@ -20,8 +20,8 @@ sources:
   engine: "memeng (positronic-engram) @54363da (v0.3.1 + durability option + superseded-retrieval fix)"
   engine_note: >
     The handover brief says sure-store owns the engine contract. No sure-store
-    reference exists in this checkout; the dependency is memeng v0.3.1. See
-    OPEN-PEEP-001.
+    reference exists in this checkout; the dependency is memeng, pinned at
+    54363da (v0.3.1 + superseded-retrieval fix). See OPEN-PEEP-001.
 
 status_legend:
   specified: contract stated, not fully enforced

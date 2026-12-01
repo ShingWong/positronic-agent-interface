@@ -1,11 +1,12 @@
 # Handover — PEEP / `pai-core` invariant spec
 
 > From: PEEP owner-agent (subagent) · To: hub / next owner
-> Project: `<agent-interface checkout>` (temporary local
-> checkout; permanent top-level path still needs an admin-owned dir)
+> Project: `192.0.2.19:/usr/local/devel/positronic/positronic-agent-interface`
+> (remote host; run brain calls there)
 > Brain: `positronic-agent-interface`
 > (`uuid 99acf2cc-b0ed-4008-8b08-c3f72bd24bb3`)
-> Wave: 3 · Status: specified (no code changed, no commit)
+> Wave: 3 · Status: specified; implementation started 2026-12-01
+> Baseline: `528e134`, CI green
 
 ## Mission (as handed over)
 
@@ -140,8 +141,8 @@ deliverable.
 
 - Is `sure-store` a rename of `memeng` or a different engine? **No
   `sure-store` reference exists in this checkout**; the dependency is
-  `memeng v0.3.1`. This is the biggest documentation/reality mismatch
-  (`OPEN-PEEP-001`).
+  `memeng`, pinned at `54363da` (v0.3.1 + the superseded-retrieval fix). This is
+  the biggest documentation/reality mismatch (`OPEN-PEEP-001`).
 - Where is the PEEP RFC and its version? “Level 1” exists only in a test
   docstring (`OPEN-PEEP-002`).
 - Authn/authz design and per-tenant scoping (`OPEN-PEEP-005`).
@@ -169,21 +170,48 @@ deliverable.
    “PAI” as one contract will break (`PEEP-014`, `OPEN-PEEP-001`,
    `OPEN-PEEP-009`).
 
-## Files changed
+## Since the spec (2026-12-01)
+
+The spec was written against a clean tree at `84efe36` with CI red on a
+superseded-recall test. Since then:
+
+- **PR #2 `feat/embedding-url-config`** — the embedder no longer invents
+  `localhost:8090`. Resolution is `$POSITRONIC_BGE_URL` → `embed.local_url` →
+  documented legacy runtime fallback. `doctor`/`info`/`llm-stat` return
+  `bge_url` and `bge_source` (`env|config|unset`); `set_key` accepts the dotted
+  `embed.*` spellings; `init` warns when a semantic brain has no backend.
+- **PR #3 `fix/pin-memeng-retrieval`** — the red test was the dependency pin,
+  not the filter: `memeng@v0.3.1` predates the retrieval fix. Pinned to
+  `54363da` (v0.3.1 + optional SQLite durability, default unchanged + the
+  superseded-retrieval fix).
+- **PR #4 `docs/open-peep-013-closed`** — `OPEN-PEEP-013` closed with that
+  evidence; OPEN items 13 → 12.
+- CI on `main` at `528e134`: green. A clean venv with
+  `POSITRONIC_BGE_URL=off`: 252 passed, 3 skipped (the live-BGE tests).
+
+Still true and still blocking: no HTTP auth (`PEEP-016`), `capture_user` is a
+false privacy gate (`PEEP-026`), and there is no data-plane parity contract.
+The engine pin should become a tag once `positronic-engram` releases one that
+contains `54363da`.
+
+## Files changed (spec pass)
 
 - `docs/INVARIANTS.md` — new
 - `spec/invariants.yaml` — new
 - `docs/HANDOVER.md` — new
 
+Later code changes are listed under “Since the spec” above; no invariant was
+changed by them.
+
 ## How to verify
 
 ```bash
-cd <agent-interface checkout>
-python3 -m pytest -q tests/test_peep_conformance.py tests/test_recall.py \
-  tests/test_recall_superseded.py tests/test_ingest.py \
-  tests/test_ingest_kind_dedup.py tests/test_objects.py   # 25 passed here
-python3 -m pytest -q tests/test_auto.py                    # 12 passed here
-# CI (installs .[test]) additionally runs test_isolation, test_server_ingest,
-# test_archive with fastapi/boto3 present.
-(cd pai-core && npm ci && npm test)   # 42 passed, 1 skipped here; not in CI
+cd /usr/local/devel/positronic/positronic-agent-interface   # or over ssh
+# CI matrix: clean venv, embedding service off
+python3 -m venv /tmp/peep-venv
+/tmp/peep-venv/bin/pip install -e ".[test]"
+POSITRONIC_BGE_URL=off /tmp/peep-venv/bin/python -m pytest -q
+# 252 passed, 3 skipped (the live-BGE tests)
+
+(cd pai-core && npm ci && npm test)   # 42 passed, 1 skipped; not in CI
 ```
