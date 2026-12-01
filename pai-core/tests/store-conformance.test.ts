@@ -154,7 +154,7 @@ for (const c of cases) {
     it("tags phishing via the shared scorer", async () => {
       const h = c.make();
       await h.brain.open(h.name);
-      const r = h.brain.ingest("Click https://evil.com/login to verify your password", {
+      const r = h.brain.ingest("Click https://evil.example/login to verify your password", {
         subject: "Verify Adobe login",
         sender: "clerk@example.com",
       });

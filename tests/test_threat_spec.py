@@ -81,7 +81,7 @@ CASES = [
     ("a@x.example", "hello", "plain body", 5, "known sender, nothing to see"),
     ("new@x.example", "hello", "plain body", 0, "new sender, no signals"),
     ("evil@evil.example", "Sign in to Adobe",
-     "https://evil.com/login", 0, "brand + credential link -> phishing"),
+     "https://evil.example/login", 0, "brand + credential link -> phishing"),
     ("boss@corp.example", "Report",
      "see https://other.example/x", 9, "foreign link only: reason, not tag"),
     ("boss@corp.example", "Invoice",

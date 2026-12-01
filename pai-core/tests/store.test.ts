@@ -115,7 +115,7 @@ describe("store", () => {
   it("tags phishing via core scorer", async () => {
     const b = new TestBrain();
     await b.open("t2");
-    const r = b.ingest("Click https://evil.com/login to verify your password", {
+    const r = b.ingest("Click https://evil.example/login to verify your password", {
       subject: "Verify Adobe login",
       sender: "clerk@example.com",
     });

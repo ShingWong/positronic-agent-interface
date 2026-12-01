@@ -56,8 +56,8 @@ not.
 Find the queue id by sender and recipient:
 
     SELECT id FROM episode WHERE level='event'
-      AND features_json LIKE '%user@example.com%'
-      AND features_json LIKE '%user@example.com%'
+      AND features_json LIKE '%sadie.cox@capital.example%'
+      AND features_json LIKE '%wong@access.example%'
     ORDER BY wall DESC LIMIT 5
 
 Then open each queue id:
@@ -79,7 +79,7 @@ dovecot delivery.
     ORDER BY wall DESC LIMIT 20
 
 Result here: 486 delay lines; the morning example is
-`to=<user@example.com>, delay=65752, dsn=4.4.1, status=deferred`.
+`to=<photos@files.example>, delay=65752, dsn=4.4.1, status=deferred`.
 Read `delays=a/b/c/d` as before-queue-manager / queue / connection-setup /
 transmission. `delay=` is seconds; 65752 is 18 hours of retrying.
 

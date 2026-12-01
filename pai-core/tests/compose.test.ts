@@ -96,7 +96,7 @@ describe("compose context", () => {
     expect(filterWebhookPayload({ a: 1, body: "secret" }, ["a"])).toEqual({ a: 1 });
     expect(filterWebhookPayload({ a: 1 }, [])).toEqual({ a: 1 });
     expect(() => assertSafeWebhookUrl("ftp://x/y")).toThrow();
-    expect(() => assertSafeWebhookUrl("http://169.254.169.254/x")).toThrow();
+    expect(() => assertSafeWebhookUrl("http://192.0.2.169/x")).toThrow();
     expect(() => assertSafeWebhookUrl("http://localhost:9/hook")).not.toThrow();
   });
 });

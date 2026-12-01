@@ -98,7 +98,7 @@ def test_disabled_threat_scores_everything_clean():
     spec = spec_from_config({"threat": False})
     assert spec.get("disabled") is True
     assert score_threat("e@evil.example", "Sign in",
-                        "https://evil.com/login", 0, spec=spec)["tag"] == "clean"
+                        "https://evil.example/login", 0, spec=spec)["tag"] == "clean"
 
 
 def test_bad_threat_config_is_rejected_with_a_useful_message():
