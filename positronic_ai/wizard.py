@@ -140,14 +140,29 @@ def init_run(dir, *, brains=None, force=False, live=None,
     merged = {
         "brains": {**(existing_cfg.get("brains") or {}), **new_brains},
         "live": live_val,
-        "embed": existing_cfg.get("embed") or {"local_url": "http://localhost:8090"},
+        # No invented address: an embed section exists only when somebody
+        # actually set a URL. Offline init stays valid.
+        "embed": existing_cfg.get("embed") or {},
         "engram_tag": existing_cfg.get("engram_tag") or ENGRAM_TAG,
         "auto": auto,
     }
     save_config(dir, merged)
 
-    return {
+    out = {
         "ok": True, "brains": new_brains, "created": list(new_brains.keys()),
         "existing": existing, "configPath": cfg_path, "live": live_val,
         "auto": auto,
     }
+    # A semantic brain with no reachable server would silently fall back to
+    # lexical at query time. Warn at the point the mistake is made — never
+    # fail: init must work offline on machines with no embedding tier.
+    if any(a.get("embed") not in (None, "lexical") for a in answers):
+        from .ops import doctor  # local: ops.init imports this module
+        state, _url, _source = doctor._bge(dir)
+        if state in ("unset", "down"):
+            msg = (f"embedding backend is {state} — set embed.local_url or "
+                   "$POSITRONIC_BGE_URL for semantic search; init stays "
+                   "offline-safe")
+            log.warning("init: %s", msg)
+            out["warning"] = msg
+    return out

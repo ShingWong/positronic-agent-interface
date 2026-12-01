@@ -24,18 +24,31 @@
 
 """LLM-stat verb — bge/llama tiers + pooling (port of plugin llmStat.ts).
 
-pooling is "cls" when the bge tier is ok, else "unknown".
+pooling is "cls" when the bge tier is ok, else "unknown". bge_url names the
+address that was probed (null when unset) and bge_source says where it came
+from: env | config | unset. Both the JSON and the human line carry them, so
+"bge: down" is never a bare verdict with no address to check.
 """
 from . import doctor
 
 
 def run(dir=None) -> dict:
-    """Return {bge, llama, lexical, engram, pooling} for the project dir."""
-    t = doctor.run(dir)["tiers"]
+    """Return tiers, bge_url/bge_source and a human line for the project dir."""
+    doc = doctor.run(dir)
+    t = doc["tiers"]
+    url, source = doc["bge_url"], doc["bge_source"]
+    pooling = "cls" if t["bge"] == "ok" else "unknown"
+    detail = (f"{url}, from {source}" if url else
+              "no URL configured — set embed.local_url or $POSITRONIC_BGE_URL")
     return {
         "bge": t["bge"],
+        "bge_url": url,
+        "bge_source": source,
         "llama": t["llama"],
         "lexical": t["lexical"],
         "engram": t["engram"],
-        "pooling": "cls" if t["bge"] == "ok" else "unknown",
+        "pooling": pooling,
+        "human": (f"bge: {t['bge']} ({detail}); llama: {t['llama']}; "
+                  f"lexical: {t['lexical']}; engram: {t['engram']}; "
+                  f"pooling: {pooling}"),
     }

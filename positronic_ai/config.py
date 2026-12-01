@@ -24,7 +24,11 @@
 
 """Config for .positronic/config.json — full key set, zod-equivalent validation."""
 import json
+import os
 from pathlib import Path
+
+BGE_ENV = "POSITRONIC_BGE_URL"
+EXAMPLE_LOCAL_URL = "http://localhost:8090"
 
 ALLOWED_PROFILES = {"balanced", "archival", "long_term", "short_term"}
 ALLOWED_EMBEDS = {"lexical", "local", "remote"}
@@ -34,15 +38,39 @@ CONFIG_KEYS = {"profile", "embed", "threshold", "live",
                "vision_url",
                "consolidate_every", "prune_every", "dedup",
                "since_consolidate", "since_prune", "capture_user"}
+# The file path is embed.local_url, so accept the natural dotted spelling as
+# well as the short CLI spelling. Both land on the same key.
+_EMBED_ALIASES = {"embed.local_url": "local_url",
+                  "embed.vision_url": "vision_url",
+                  "embed.remote_url": "remote_url",
+                  "embed.remote_key": "remote_key"}
+_ACCEPTED_KEYS = sorted(CONFIG_KEYS | {"engine", "threat"} | set(_EMBED_ALIASES))
+# Structural defaults only. No server address here: a URL in a config file
+# must mean somebody chose it, never that a default was merged in silently.
 _DEFAULT = {"brains": {}, "live": True,
-            "embed": {"local_url": "http://localhost:8090",
-                      "vision_url": "http://localhost:8080"}, "engram_tag": ENGRAM_TAG,
+            "embed": {}, "engram_tag": ENGRAM_TAG,
             "auto": {"consolidate_every": 0, "prune_every": 0},
             "counters": {"since_consolidate": 0, "since_prune": 0},
             "dedup": False, "capture_user": False}
 
 def _config_path(project_dir) -> Path:
     return Path(project_dir) / ".positronic" / "config.json"
+
+
+def embedding_url(cfg: dict, url_key: str = "local_url") -> str:
+    """Address the runtime embedder uses: $BGE_ENV, then config, then legacy.
+
+    The health reporter stops at config and says `unset` when no address was
+    configured. The embedder keeps the historical localhost as a last resort
+    so brains made before URLs were configurable still encode. That fallback
+    is never materialised into a config file.
+    """
+    env = os.environ.get(BGE_ENV)
+    if env and env.strip().lower() != "off":
+        return env
+    embed_cfg = cfg.get("embed") or {}
+    return (embed_cfg.get(url_key) or embed_cfg.get("local_url")
+            or EXAMPLE_LOCAL_URL)
 
 def _merge_defaults(cfg: dict) -> dict:
     for k, v in _DEFAULT.items():
@@ -121,7 +149,12 @@ def get_brains(project_dir) -> dict:
     return load_config(project_dir).get("brains", {})
 
 def set_key(project_dir, key: str, value, *, brain: str | None = None) -> dict:
-    """Set one config key; returns {changed, before, after}."""
+    """Set one config key; returns {changed, before, after}.
+
+    `embed.local_url` and `local_url` are accepted spellings of the same key;
+    the dotted form matches the path in .positronic/config.json.
+    """
+    key = _EMBED_ALIASES.get(key, key)
     cfg = load_config(project_dir)
     before = json.loads(json.dumps(cfg))
     if key in ("profile", "embed", "threshold", "engine", "threat"):
@@ -168,6 +201,7 @@ def set_key(project_dir, key: str, value, *, brain: str | None = None) -> dict:
     elif key in ("since_consolidate", "since_prune"):
         cfg.setdefault("counters", {})[key] = int(value)
     else:
-        raise ValueError(f"unknown key {key}")
+        raise ValueError(f"unknown key {key} "
+                         f"(accepted: {' | '.join(_ACCEPTED_KEYS)})")
     save_config(project_dir, cfg)
     return {"changed": [key], "before": before, "after": load_config(project_dir)}

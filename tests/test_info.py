@@ -35,9 +35,15 @@ def test_info_shape():
         assert out["engram_tag"] == "v0.3.1"
         assert "kairos" in out["brains"]
         assert set(out["tiers"].keys()) == {"engram", "bge", "llama", "lexical"}
+        assert "bge_url" in out and "bge_source" in out
+        assert out["bge_source"] in ("env", "config", "unset")
 
 def test_llm_stat_shape():
     from positronic_ai.ops.llm_stat import run
     out = run()
-    assert set(out.keys()) == {"bge", "llama", "lexical", "engram", "pooling"}
+    assert set(out.keys()) == {
+        "bge", "bge_url", "bge_source", "llama", "lexical", "engram",
+        "pooling", "human"}
+    assert out["bge_source"] in ("env", "config", "unset")
     assert out["pooling"] in ("cls", "unknown")
+    assert "bge: " in out["human"]

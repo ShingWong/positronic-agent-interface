@@ -33,7 +33,11 @@ log = logging.getLogger(__name__)
 
 
 def run(dir) -> dict:
-    """Return {version, engram_tag, brains, tiers} for the project dir."""
+    """Return {version, engram_tag, brains, tiers, bge_url, bge_source}.
+
+    bge_url and bge_source mirror llm-stat so a bare "down" can be traced to
+    the address that was actually probed.
+    """
     try:
         cfg = load_config(dir)
     except Exception:  # noqa: BLE001  (config absent → defaults)
@@ -45,4 +49,6 @@ def run(dir) -> dict:
         "engram_tag": cfg.get("engram_tag", ENGRAM_TAG),
         "brains": cfg.get("brains", {}),
         "tiers": doc.get("tiers", doc),
+        "bge_url": doc.get("bge_url"),
+        "bge_source": doc.get("bge_source"),
     }

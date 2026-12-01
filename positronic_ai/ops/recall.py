@@ -32,7 +32,7 @@ import json
 import logging
 from pathlib import Path
 
-from ..config import load_config
+from ..config import embedding_url, load_config
 from ..engine import embed_profile, open_engine
 from ..objects import object_digest, resolve_object
 
@@ -93,9 +93,7 @@ def run(dir, text, *, k=8, brains=None, consolidation=None,
                 from ..embed import EMBED_MODELS, embed_one
                 spec = EMBED_MODELS.get(prof["model"])
                 if spec:
-                    embed_cfg = cfg.get("embed") or {}
-                    url = embed_cfg.get(spec["url_key"]) or embed_cfg.get(
-                        "local_url", "http://localhost:8090")
+                    url = embedding_url(cfg, spec["url_key"])
                     try:
                         cue["embedding"] = embed_one(
                             text, url, role="query", model=prof["model"])[0]

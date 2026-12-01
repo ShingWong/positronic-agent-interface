@@ -30,7 +30,7 @@ from memeng.store import SQLiteStore
 
 import json
 
-from .config import load_config
+from .config import embedding_url, load_config
 
 
 def open_engine(project_dir, brain: str) -> tuple[SQLiteStore, MemoryEngine]:
@@ -131,9 +131,7 @@ def embedder_for(brain: str, bcfg: dict, cfg: dict, store):
     if spec is None:
         raise ValueError(f"unknown embed_model {model!r} for brain {brain!r}; "
                          f"known: {known_models()}")
-    embed_cfg = cfg.get("embed") or {}
-    url = embed_cfg.get(spec["url_key"]) or embed_cfg.get(
-        "local_url", "http://localhost:8090")
+    url = embedding_url(cfg, spec["url_key"])
     dim = model_dim(model)
     have = _existing_embed_dim(store)
     if have is not None and dim is not None and have != dim:
