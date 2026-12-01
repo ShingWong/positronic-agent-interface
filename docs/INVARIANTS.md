@@ -1,7 +1,7 @@
 # PEEP + pai-core — invariant spec
 
 > Status: specified (not hardened; see §10)
-> Owner: PEEP owner-agent · Version: 0.1.0 · License: AGPL-3.0-or-later OR LicenseRef-Commercial
+> Owner: PEEP owner-agent · Version: 0.1.1 · License: AGPL-3.0-or-later OR LicenseRef-Commercial
 > Depends on: `memeng` (positronic-engram) `v0.3.1`; SQLite/Turso storage · Consumers: email plugin, opencode/claude plugins, management, mobile/web clients, sure-mail
 > Brain: `positronic-agent-interface` (`positronic_* --dir <agent-interface checkout>`)
 
@@ -455,5 +455,5 @@ in this document is `tested`.
 | Date | Change | Version |
 |---|---|---|
 | 2026-11-30 | Initial invariant spec from repo evidence; brain empty (0 recalls); no `sure-store` found; auth/parity/privacy gaps recorded. | 0.1.0 |
+| 2026-12-01 | `OPEN-PEEP-013` closed. Root cause was the dependency pin, not the filter: `memeng@v0.3.1` predates the retrieval fix. Pinned to `54363da`; CI green at `147abab`; a clean venv with `POSITRONIC_BGE_URL=off` gives 252 passed, 3 skipped. | 0.1.1 |
 
-| `OPEN-PEEP-013` | CI `test_recall_superseded…` fails on main bca235c while local memeng 0.3.1 passes; identify the git-tag/PyPI divergence or fix the filter. | PEEP | 2026-12-15 |

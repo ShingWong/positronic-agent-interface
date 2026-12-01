@@ -17,7 +17,7 @@ sources:
   core: pai-core/src/
   tests_python: tests/
   tests_core: pai-core/tests/
-  engine: "memeng (positronic-engram) v0.3.1"
+  engine: "memeng (positronic-engram) @54363da (v0.3.1 + durability option + superseded-retrieval fix)"
   engine_note: >
     The handover brief says sure-store owns the engine contract. No sure-store
     reference exists in this checkout; the dependency is memeng v0.3.1. See
@@ -701,11 +701,3 @@ open_items:
     owner: engine owner
     due: next revision
     severity: medium
-
-  - id: OPEN-PEEP-013
-    question: >
-      CI test_recall_superseded_and_counts_live_only fails on main bca235c
-      while local memeng 0.3.1 passes. Identify the git-tag/PyPI divergence or
-      fix superseded filtering, then re-run the suite.
-    owner: PEEP
-    due: 2026-12-15
