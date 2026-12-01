@@ -215,3 +215,12 @@ POSITRONIC_BGE_URL=off /tmp/peep-venv/bin/python -m pytest -q
 
 (cd pai-core && npm ci && npm test)   # 42 passed, 1 skipped; not in CI
 ```
+
+## Keeping this current
+
+This is the project's live handover, not a snapshot. On every change that
+alters behaviour, a gate, a dependency, a version, or an OPEN item: update the
+baseline head, the verification command/result, and the change log here; then
+update `sure-master/spec/parts.yaml` and the hub record. Hub
+`spec/handovers/` and `spec/reviews/` are snapshots and are not edited for
+project progress.
