@@ -9,11 +9,12 @@ description = "Polytemporal memory agent interface over memeng"
 license = "AGPL-3.0-or-later OR LicenseRef-Commercial"
 requires-python = ">=3.10"
 dependencies = [
-  # Commit pin, not v0.3.1: that tag predates the retrieval fix that keeps
-  # superseded episodes out of recall/query. 54363da is v0.3.1 + the optional
-  # SQLite durability setting (default unchanged) + that fix. Re-point at a tag
-  # once the engine cuts one that contains it.
-  "memeng @ git+https://github.com/ShingWong/positronic-engram.git@54363da41559710d1341ab8b911c58710434bc16#subdirectory=engine",
+  # Commit pin, not v0.3.1: includes superseded-retrieval fix (54363da) plus
+  # code-review bug fixes (9e6ac1d: prune batch commit/domain scoping,
+  # ingest_records arousal=0.0 without classifier, honor_persons commit/prior,
+  # cosine FlatVectorIndex, stream-scoped activate). Re-point at a tag once
+  # the engine cuts one that contains it.
+  "memeng @ git+https://github.com/ShingWong/positronic-engram.git@9e6ac1d0c291b9e0dc7fc73a720f41441d585de9#subdirectory=engine",
   # Pinned to the commit that adds logschema.classify (public record->class
   # API). Bump deliberately: floating on master would move the classifier
   # under the ingester without review.
