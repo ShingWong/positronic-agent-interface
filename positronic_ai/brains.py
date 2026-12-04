@@ -58,20 +58,23 @@ def init_brain(project_dir, name: str, profile: str, embed: str = "lexical", thr
     p.mkdir(parents=True, exist_ok=True)
     db_path = p / "memory.db"
     s = SQLiteStore(str(db_path))
-    e = MemoryEngine(s)
-    e.init_database()
-    e.register_domain(name, retention_profile=profile)
-    e.attach_stream(f"positronic:{name}", name)
+    try:
+        e = MemoryEngine(s)
+        e.init_database()
+        e.register_domain(name, retention_profile=profile)
+        e.attach_stream(f"positronic:{name}", name)
 
-    # Every brain gets a UUID at creation (stable identity; the human
-    # name stays as the label). Existing brains keep working — the UUID
-    # is added on first init that lacks one.
-    import uuid as _uuid
-    brain_uuid = str(_uuid.uuid7() if hasattr(_uuid, "uuid7") else _uuid.uuid4())
-    s.conn.execute(
-        "INSERT OR IGNORE INTO meta(k, v) VALUES('brain_uuid', ?)",
-        (brain_uuid,))
-    s.conn.commit()
+        # Every brain gets a UUID at creation (stable identity; the human
+        # name stays as the label). Existing brains keep working — the UUID
+        # is added on first init that lacks one.
+        import uuid as _uuid
+        brain_uuid = str(_uuid.uuid7() if hasattr(_uuid, "uuid7") else _uuid.uuid4())
+        s.conn.execute(
+            "INSERT OR IGNORE INTO meta(k, v) VALUES('brain_uuid', ?)",
+            (brain_uuid,))
+        s.conn.commit()
+    finally:
+        s.conn.close()
 
     # update config
     _register_brain_config(project_dir, name, profile, embed, str(db_path),
@@ -144,19 +147,22 @@ def adopt_brain(project_dir, name: str, profile: str, from_db: str,
     shutil.copy2(src, db_path)
 
     s = SQLiteStore(str(db_path))
-    e = MemoryEngine(s)
-    e.init_database()
-    brain_uuid = str(_uuid.uuid7() if hasattr(_uuid, "uuid7") else _uuid.uuid4())
     try:
-        row = s.conn.execute(
-            "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
-        if not row:
-            s.conn.execute(
-                "INSERT INTO meta(k, v) VALUES('brain_uuid', ?)",
-                (brain_uuid,))
-            s.conn.commit()
-    except Exception:  # noqa: BLE001 -- adopted store predates the meta table
-        log.debug("adopt: no meta table in %s; uuid minted fresh", src)
+        e = MemoryEngine(s)
+        e.init_database()
+        brain_uuid = str(_uuid.uuid7() if hasattr(_uuid, "uuid7") else _uuid.uuid4())
+        try:
+            row = s.conn.execute(
+                "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
+            if not row:
+                s.conn.execute(
+                    "INSERT INTO meta(k, v) VALUES('brain_uuid', ?)",
+                    (brain_uuid,))
+                s.conn.commit()
+        except Exception:  # noqa: BLE001 -- adopted store predates the meta table
+            log.debug("adopt: no meta table in %s; uuid minted fresh", src)
+    finally:
+        s.conn.close()
     _register_brain_config(project_dir, name, profile, embed, str(db_path),
                            brain_uuid)
     return str(db_path)

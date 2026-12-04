@@ -287,3 +287,34 @@ def test_query_describe_maps_the_store(tmp_path):
         assert out["counts"]["episodes_by_level"]
         assert len(out["examples"]) == 3
         assert "features_json" in out["human"]
+
+
+def test_query_text_and_cue_respect_stream_filter():
+    import tempfile
+
+    from memeng.models import Event
+    from positronic_ai.brains import init_brain
+    from positronic_ai.engine import close_engine, open_engine
+    from positronic_ai.ops.query import run
+    with tempfile.TemporaryDirectory() as d:
+        init_brain(d, "kairos", "balanced", "lexical")
+        s, e = open_engine(d, "kairos")
+        try:
+            e.attach_stream("stream:a", "kairos")
+            e.attach_stream("stream:b", "kairos")
+            e.new_event(Event(stream="stream:a", kind="message",
+                              features={"subject_norm": "zebra alpha",
+                                        "body_text": "zebra alpha",
+                                        "arousal": 0.95}))
+            e.new_event(Event(stream="stream:b", kind="message",
+                              features={"subject_norm": "zebra beta",
+                                        "body_text": "zebra beta",
+                                        "arousal": 0.95}))
+        finally:
+            close_engine(s)
+        out = run(d, brain="kairos", text="zebra", stream="stream:a")
+        assert out["ok"] is True and out["results"]
+        assert all(r["stream"] == "stream:a" for r in out["results"])
+        out_cue = run(d, brain="kairos", cue="zebra", stream="stream:b")
+        assert out_cue["ok"] is True and out_cue["results"]
+        assert all(r["stream"] == "stream:b" for r in out_cue["results"])

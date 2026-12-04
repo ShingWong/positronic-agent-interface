@@ -32,7 +32,7 @@ import logging
 from pathlib import Path
 
 from ..config import load_config
-from ..engine import open_engine
+from ..engine import close_engine, open_engine
 from ..objects import object_sightings, resolve_object
 
 log = logging.getLogger(__name__)
@@ -52,6 +52,7 @@ def run(dir, object_name, *, brains=None) -> dict:
         db = Path(dir) / ".positronic" / "brains" / name / "memory.db"
         if not db.exists():
             continue
+        s = None
         try:
             s, _e = open_engine(dir, name)
             row = resolve_object(s, object_name)
@@ -62,4 +63,7 @@ def run(dir, object_name, *, brains=None) -> dict:
         except Exception:  # noqa: BLE001  (federated skip — one bad brain must not fail the search)
             log.warning("ask: brain %s skipped — open/fetch failed", name)
             continue
+        finally:
+            if s is not None:
+                close_engine(s)
     return {"object": None, "sightings": [], "found": False}

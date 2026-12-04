@@ -31,7 +31,9 @@ def test_prune_seed_200():
     with tempfile.TemporaryDirectory() as d:
         init_brain(d, "kairos", "balanced", "lexical")
         for i in range(200):
-            ingest(d, f"event {i}: varied note about liquid fire engine build {i}", arousal=0.0)
+            # Distinct vocabulary per episode so _dedup_pass does not collapse
+            # the stream as near-duplicates before the age ladder runs.
+            ingest(d, f"alpha{i} bravo{i} charlie{i} delta{i} echo{i}", arousal=0.0)
         rep = prune(d, tau_now=200)
         assert rep["scanned"] >= 200
         assert rep["expired"] >= 1

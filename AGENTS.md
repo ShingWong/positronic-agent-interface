@@ -69,15 +69,14 @@ Every `.py` file carries the AGPL dual-license header; `pyproject.toml` carries
 
 ## Engine hygiene
 
-Writer ops — `ingest`, `prune`, `brain_test`, `tag`, `ingest-log` — must
-release the store they open: `close_engine(store)` from
-`positronic_ai.engine` commits, then closes. An unclosed connection keeps
-SQLite's write transaction, so the *next* open in the same process dies
-inside `SQLiteStore.__init__` (`executescript` DDL) with `database is
-locked`. The CLI and the opencode plugin hide this by spawning one
-interpreter per verb; a process that runs two ops (pytest, the HTTP
-server, a long-lived worker) is where it surfaces. Read-only ops need not
-close — SELECTs autocommit and hold no write transaction.
+Every op that opens a store via `open_engine` — including writers (`ingest`,
+`prune`, `brain_test`, `tag`, `ingest-log`), retrieval ops (`recall`, `query`,
+which commit `honor_persons`/`honor_objects` inside `activate()`), and read ops
+(`ask`, `stats`, `wake`) — must release the store in a `finally` block using
+`close_engine(store)` from `positronic_ai.engine`. An unclosed connection keeps
+SQLite's write transaction or file handle open, so the *next* open in the same
+process (pytest, `positronic-serve`, or a long-lived worker) can fail with
+`database is locked`.
 
 ## Note
 

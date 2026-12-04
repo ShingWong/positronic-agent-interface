@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import load_config
-from ..engine import open_engine
+from ..engine import close_engine, open_engine
 
 _ANCHORS_SQL = ("SELECT substr(id,1,12) id, round(tau,2) tau, kind, "
                 "subject_norm, substr(body_text,1,120) snippet "
@@ -51,10 +51,13 @@ def run(dir) -> dict:
     if not db.exists():
         return {"brief": "(no brain db — run positronic init)"}
     s, _e = open_engine(dir, name)
-    anchors = [dict(r) for r in s.conn.execute(_ANCHORS_SQL).fetchall()]
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    cons = [dict(r) for r in s.conn.execute(
-        _CONSOLIDATE_SQL, (today,)).fetchall()]
+    try:
+        anchors = [dict(r) for r in s.conn.execute(_ANCHORS_SQL).fetchall()]
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        cons = [dict(r) for r in s.conn.execute(
+            _CONSOLIDATE_SQL, (today,)).fetchall()]
+    finally:
+        close_engine(s)
 
     lines = [f"μ orientation — {name}"]
     lines.append("anchors:")

@@ -27,7 +27,7 @@ import logging
 from pathlib import Path
 
 from ..config import load_config
-from ..engine import open_engine
+from ..engine import close_engine, open_engine
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ def run(dir, *, brain=None) -> dict:
         profile = bcfg.get("profile") or "balanced"
         embed = bcfg.get("embed") or "lexical"
         episodes = 0
+        s = None
         try:
             s, _e = open_engine(dir, name)
             row = s.conn.execute("SELECT COUNT(*) c FROM episode").fetchone()
@@ -72,6 +73,9 @@ def run(dir, *, brain=None) -> dict:
         except Exception:  # noqa: BLE001  (db corrupt → count 0, don't fail stats)
             log.warning("stats: brain %s episode count failed", name)
             episodes = 0
+        finally:
+            if s is not None:
+                close_engine(s)
         out["brains"][name] = {
             "episodes": episodes,
             "profile": profile,

@@ -34,7 +34,7 @@ import math
 import time
 
 from ..config import load_config
-from ..engine import open_engine
+from ..engine import close_engine, open_engine
 
 log = logging.getLogger(__name__)
 
@@ -46,13 +46,13 @@ USAGE = ("positronic query <text> --brain <name> --k <n> | --sql <SQL> "
 
 _ANCHORS_SQL = ("SELECT substr(id,1,12) id,round(tau,2) tau,kind,"
                 "substr(subject_norm,1,80) sn FROM episode WHERE is_anchor=1 "
-                "ORDER BY tau DESC LIMIT {}")
+                "ORDER BY tau DESC LIMIT ?")
 _SIGHTINGS_SQL = ("SELECT o.canonical_name obj,e.tau,os.channel FROM "
                   "object_sighting os JOIN object o ON os.object_id=o.id "
                   "JOIN episode e ON os.episode_id=e.id ORDER BY e.tau DESC "
-                  "LIMIT {}")
+                  "LIMIT ?")
 _OBJECTS_SQL = ("SELECT id,canonical_name,kind,first_seen_tau,last_seen_tau,"
-                "status FROM object ORDER BY first_seen_tau DESC LIMIT {}")
+                "status FROM object ORDER BY first_seen_tau DESC LIMIT ?")
 
 def _round(n, d: int) -> float:
     """Math.round port (half toward +inf), matching query.ts round()."""
@@ -222,131 +222,118 @@ def run(dir, *, brain=None, text=None, sql=None, cue=None,
         msg = str(ex)
         return {"ok": False, "error": msg, "human": msg}
 
-    if describe:
-        info = _describe_store(s)
-        out = {"ok": True, "brain": brain, **info}
-        out["human"] = _human_describe(info)
-        return out
-    if sql:
-        # Read-only: the caller is often a stochastic process, and one
-        # hallucinated DELETE must not destroy the evidence it is meant to
-        # diagnose. SELECT/WITH answer every diagnostic question; anything
-        # else is refused before it touches the connection. Multi-statement
-        # smuggling (semicolons) is refused with it -- sqlite3.execute runs
-        # one statement anyway, and a trailing "; DROP ..." must not rely
-        # on that accident for safety.
-        _check_readonly(sql)
-        rows = [dict(r) for r in s.conn.execute(sql).fetchall()]
-    elif object_ref:
-        # Range-and-key first: one identity's life in wall order, no ranking.
-        # The ref is kind:canonical with the split on the FIRST colon,
-        # because canonicals themselves contain colons (message:queue:Q1).
-        # A bare name with no kind is a guess about what the caller meant,
-        # and guessing an identity is how the wrong dossier gets read.
-        if ":" not in object_ref:
-            raise ValueError(
-                f"--object must be kind:canonical, got {object_ref!r}")
-        kind, canonical = object_ref.split(":", 1)
-        res = e.recall_object(kind, canonical, stream=stream,
-                              since=since, until=until, limit=k)
-        if res.get("found"):
-            out = {"ok": True, "brain": brain, **res}
-            out["human"] = _human_object(res)
+    try:
+        if describe:
+            info = _describe_store(s)
+            out = {"ok": True, "brain": brain, **info}
+            out["human"] = _human_describe(info)
             return out
-        # Exact identity missed: fall back to the candidate list, never a
-        # guess. One candidate opens with resolved_from disclosed; several
-        # come back as "did you mean...?"; none in this kind retries
-        # unscoped, because the kind itself may be what the caller
-        # misremembered (msg:Q1 vs message:queue:Q1).
-        from ..objects import candidate_objects
-        cands = candidate_objects(s, canonical, kind=kind)
-        if len(cands) == 1:
-            c = cands[0]
-            res = e.recall_object(c["kind"], c["canonical_name"],
-                                  stream=stream, since=since, until=until,
-                                  limit=k)
-            out = {"ok": True, "brain": brain,
-                   "resolved_from": object_ref, **res}
-            out["human"] = (f"(resolved {object_ref} → "
-                            f"{c['kind']}:{c['canonical_name']})\n"
-                            + _human_object(res))
+        if sql:
+            _check_readonly(sql)
+            rows = [dict(r) for r in s.conn.execute(sql).fetchall()]
+        elif object_ref:
+            if ":" not in object_ref:
+                raise ValueError(
+                    f"--object must be kind:canonical, got {object_ref!r}")
+            kind, canonical = object_ref.split(":", 1)
+            res = e.recall_object(kind, canonical, stream=stream,
+                                  since=since, until=until, limit=k)
+            if res.get("found"):
+                out = {"ok": True, "brain": brain, **res}
+                out["human"] = _human_object(res)
+                return out
+            from ..objects import candidate_objects
+            cands = candidate_objects(s, canonical, kind=kind)
+            if len(cands) == 1:
+                c = cands[0]
+                res = e.recall_object(c["kind"], c["canonical_name"],
+                                      stream=stream, since=since, until=until,
+                                      limit=k)
+                out = {"ok": True, "brain": brain,
+                       "resolved_from": object_ref, **res}
+                out["human"] = (f"(resolved {object_ref} → "
+                                f"{c['kind']}:{c['canonical_name']})\n"
+                                + _human_object(res))
+                return out
+            if not cands:
+                cands = candidate_objects(s, canonical)
+                note = (f"no {kind} matching {canonical!r}") if cands else None
+            else:
+                note = None
+            listed = [{"kind": c["kind"], "canonical": c["canonical_name"]}
+                      for c in cands[:10]]
+            out = {"ok": True, "brain": brain, "found": False,
+                   "kind": kind, "canonical": canonical, "episodes": [],
+                   "candidates": listed}
+            if note:
+                out["note"] = note + "; did you mean one of these?"
+                out["human"] = f"(unknown identity {kind}:{canonical}; " \
+                               f"did you mean: " \
+                               + ", ".join(f"{c['kind']}:{c['canonical']}"
+                                           for c in listed) + "?)"
+            elif listed:
+                out["human"] = f"(ambiguous {kind}:{canonical}; did you mean: " \
+                               + ", ".join(f"{c['kind']}:{c['canonical']}"
+                                           for c in listed) + "?)"
+            else:
+                out["human"] = f"(unknown identity {kind}:{canonical})"
             return out
-        if not cands:
-            cands = candidate_objects(s, canonical)
-            note = (f"no {kind} matching {canonical!r}") if cands else None
+        elif range_:
+            ids = s.episodes_in_range(stream=stream, since=since, until=until,
+                                      limit=k)
+            rows = []
+            for eid in ids:
+                ep = s.get_episode(eid)
+                if ep is None:
+                    continue
+                feats = ep.features or {}
+                rows.append({
+                    "episode_id": eid,
+                    "wall": ep.wall.isoformat() if hasattr(ep.wall, "isoformat")
+                            else str(ep.wall),
+                    "tau": ep.tau,
+                    "stream": ep.stream,
+                    "subject_norm": ep.subject_norm
+                                    or (feats.get("body_text")
+                                        or feats.get("message") or "")[:80],
+                })
+        elif anchors:
+            rows = [dict(r) for r in s.conn.execute(_ANCHORS_SQL, (k,)).fetchall()]
+        elif sightings:
+            rows = [dict(r) for r in s.conn.execute(_SIGHTINGS_SQL, (k,)).fetchall()]
+        elif objects:
+            rows = [dict(r) for r in s.conn.execute(_OBJECTS_SQL, (k,)).fetchall()]
+        elif cue:
+            cue_d = {"text": cue}
+            if stream:
+                cue_d["stream"] = stream
+            rows = e.activate(cue_d, k=k, consolidation=consolidation,
+                              context_window=context_window)
         else:
-            note = None
-        listed = [{"kind": c["kind"], "canonical": c["canonical_name"]}
-                  for c in cands[:10]]
-        # episodes: [] keeps the not-found contract recall_object sets:
-        # absence is information with a stable shape, not a missing key.
-        out = {"ok": True, "brain": brain, "found": False,
-               "kind": kind, "canonical": canonical, "episodes": [],
-               "candidates": listed}
-        if note:
-            out["note"] = note + "; did you mean one of these?"
-            out["human"] = f"(unknown identity {kind}:{canonical}; " \
-                           f"did you mean: " \
-                           + ", ".join(f"{c['kind']}:{c['canonical']}"
-                                       for c in listed) + "?)"
-        elif listed:
-            out["human"] = f"(ambiguous {kind}:{canonical}; did you mean: " \
-                           + ", ".join(f"{c['kind']}:{c['canonical']}"
-                                       for c in listed) + "?)"
-        else:
-            out["human"] = f"(unknown identity {kind}:{canonical})"
-        return out
-    elif range_:
-        # A window is a bound, not a ranking: oldest-first narrative order,
-        # straight from the store. Unbounded --range reads from the
-        # beginning; the limit (default --k) is what keeps it honest.
-        ids = s.episodes_in_range(stream=stream, since=since, until=until,
-                                 limit=k)
-        rows = []
-        for eid in ids:
-            ep = s.get_episode(eid)
-            if ep is None:
-                continue
-            feats = ep.features or {}
-            rows.append({
-                "episode_id": eid,
-                "wall": ep.wall.isoformat() if hasattr(ep.wall, "isoformat")
-                        else str(ep.wall),
-                "tau": ep.tau,
-                "stream": ep.stream,
-                "subject_norm": ep.subject_norm
-                                or (feats.get("body_text")
-                                    or feats.get("message") or "")[:80],
-            })
-    elif anchors:
-        rows = [dict(r) for r in s.conn.execute(_ANCHORS_SQL.format(k)).fetchall()]
-    elif sightings:
-        rows = [dict(r) for r in s.conn.execute(_SIGHTINGS_SQL.format(k)).fetchall()]
-    elif objects:
-        rows = [dict(r) for r in s.conn.execute(_OBJECTS_SQL.format(k)).fetchall()]
-    elif cue:
-        rows = e.activate({"text": cue}, k=k, consolidation=consolidation,
-                                context_window=context_window)
-    else:
-        qtext = (text or "").strip()
-        if not qtext:
-            return {"ok": True, "help": True, "usage": USAGE,
-                    "human": ("usage: positronic query <text> | --sql <SQL> "
-                              "| --cue <text> | --anchors | --objects | "
-                              "--sightings | --object <kind:canonical> | "
-                              "--range | --describe [--brain kairos] [--k 8] "
-                              "[--since <iso> --until <iso>] "
-                              "[--stream <name>] "
-                              "[--consolidation only|first]")}
-        t0 = time.perf_counter()
-        hits = e.activate({"text": qtext}, k=k, consolidation=consolidation,
-                                context_window=context_window)
-        ms = (time.perf_counter() - t0) * 1000
-        out = {"ok": True, "brain": brain, "ms": _round(ms, 2),
-               "hits": len(hits), "results": hits}
-        out["human"] = _human(out["results"])
-        return out
+            qtext = (text or "").strip()
+            if not qtext:
+                return {"ok": True, "help": True, "usage": USAGE,
+                        "human": ("usage: positronic query <text> | --sql <SQL> "
+                                  "| --cue <text> | --anchors | --objects | "
+                                  "--sightings | --object <kind:canonical> | "
+                                  "--range | --describe [--brain kairos] [--k 8] "
+                                  "[--since <iso> --until <iso>] "
+                                  "[--stream <name>] "
+                                  "[--consolidation only|first]")}
+            t0 = time.perf_counter()
+            cue_d = {"text": qtext}
+            if stream:
+                cue_d["stream"] = stream
+            hits = e.activate(cue_d, k=k, consolidation=consolidation,
+                              context_window=context_window)
+            ms = (time.perf_counter() - t0) * 1000
+            out = {"ok": True, "brain": brain, "ms": _round(ms, 2),
+                   "hits": len(hits), "results": hits}
+            out["human"] = _human(out["results"])
+            return out
 
-    out = {"ok": True, "brain": brain, "results": rows}
-    out["human"] = _human(rows)
-    return out
+        out = {"ok": True, "brain": brain, "results": rows}
+        out["human"] = _human(rows)
+        return out
+    finally:
+        close_engine(s)

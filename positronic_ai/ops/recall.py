@@ -33,7 +33,7 @@ import logging
 from pathlib import Path
 
 from ..config import embedding_url, load_config
-from ..engine import embed_profile, open_engine
+from ..engine import close_engine, embed_profile, open_engine
 from ..objects import object_digest, resolve_object
 
 log = logging.getLogger(__name__)
@@ -79,17 +79,12 @@ def run(dir, text, *, k=8, brains=None, consolidation=None,
         if exhaustive:
             _merge_exhaustive_hits(dir, name, db, text, k, ranked)
             continue
+        _s = None
         try:
             _s, e = open_engine(dir, name)
             cue = {"text": text}
             prof = embed_profile(_s)
             if prof and prof.get("model"):
-                # Query side of the task-prompt pair. The profile is READ
-                # from the brain's own meta, never configured here, so a
-                # query is always embedded the way its documents were -- the
-                # alternative is a silently mismatched vector space that
-                # looks like a weak model. Missing an embedding is safe:
-                # activate() falls back to the lexical channel below.
                 from ..embed import EMBED_MODELS, embed_one
                 spec = EMBED_MODELS.get(prof["model"])
                 if spec:
@@ -107,6 +102,9 @@ def run(dir, text, *, k=8, brains=None, consolidation=None,
         except Exception:  # noqa: BLE001  (federated skip — one bad brain must not fail recall)
             log.warning("recall: brain %s skipped — open/activate failed", name)
             continue
+        finally:
+            if _s is not None:
+                close_engine(_s)
         for i, hit in enumerate(hits):
             eid = hit.get("episode_id")
             if not eid:
@@ -286,13 +284,17 @@ def _resolve_any(project_dir, names, text) -> dict | None:
         db = Path(project_dir) / ".positronic" / "brains" / name / "memory.db"
         if not db.exists():
             continue
+        s = None
         try:
             s, _e = open_engine(project_dir, name)
+            row = resolve_object(s, text)
+            if row is None:
+                continue
+            return {**row, "versions": object_digest(s, row["id"])}
         except Exception:  # noqa: BLE001  (federated skip — one bad brain must not fail recall)
             log.warning("recall: object resolve skipped brain %s", name)
             continue
-        row = resolve_object(s, text)
-        if row is None:
-            continue
-        return {**row, "versions": object_digest(s, row["id"])}
+        finally:
+            if s is not None:
+                close_engine(s)
     return None
