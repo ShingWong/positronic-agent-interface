@@ -18,7 +18,7 @@ dependencies = [
   # Pinned to the commit that adds logschema.classify (public record->class
   # API). Bump deliberately: floating on master would move the classifier
   # under the ingester without review.
-  "positronic-logschema @ git+https://github.com/ShingWong/positronic-logschema.git@63dd823401771538942da47557092813d516d1c2",
+  "positronic-logschema @ git+https://github.com/ShingWong/positronic-logschema.git@ca7f2fcf0649f03780c024a426322578042be95c",
 ]
 
 [project.optional-dependencies]
