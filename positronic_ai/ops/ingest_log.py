@@ -59,8 +59,9 @@ def run(dir, *, schema, file, brain=None, domain=None, stream=None,
 
     schema_d = load_schema(schema)
     tf = schema_d.get("time_field")
+    read_cap = 400_000 if (since is not None or until is not None) else (limit or 400_000)
     batch = []
-    for r in read(detect(file), limit=(limit or 400_000)):
+    for r in read(detect(file), limit=read_cap):
         if limit is not None and len(batch) >= limit:
             break
         # Window on the schema's clock, ISO-lexicographic: one file, one
@@ -104,7 +105,9 @@ def run(dir, *, schema, file, brain=None, domain=None, stream=None,
     s, e = open_engine(dir, name)
     try:
         dom = domain or name
-        e.register_domain(dom, retention_profile="balanced")
+        bcfg = (cfg.get("brains") or {}).get(name) or {}
+        prof = bcfg.get("profile") or "balanced"
+        e.register_domain(dom, retention_profile=prof)
         stream_name = stream or f"{dom}:maillog"
         try:
             e.attach_stream(stream_name, dom)

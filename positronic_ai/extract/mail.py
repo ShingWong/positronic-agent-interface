@@ -140,8 +140,11 @@ def parse_eml(raw: bytes) -> dict:
                 if mime.startswith("multipart/"):
                     continue
                 fname = (part.get_filename() or "").lower()
+                disposition = (part.get("Content-Disposition") or "").lower()
                 if mime == "application/ms-tnef" or fname == "winmail.dat":
                     flags["winmail"] = True
+                    continue
+                if "attachment" in disposition:
                     continue
                 if mime in ("text/plain", "text/html"):
                     text, fell_back = _decode_text(part)

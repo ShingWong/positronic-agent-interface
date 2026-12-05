@@ -52,7 +52,8 @@ def _post_embedding(text: str, url: str, timeout: int = 180) -> list[float]:
         req = urllib.request.Request(u.rstrip("/") + "/embedding", data=body,
                                      headers={"Content-Type": "application/json"})
         try:
-            d = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                d = json.loads(resp.read())
             emb = d[0]["embedding"]
             return emb[0] if isinstance(emb[0], list) else emb
         except urllib.error.HTTPError as e:
@@ -157,6 +158,8 @@ def embed_one(text: str, url: str, *, role: str = "document",
     from .chunk import chunk_markdown
     prefix = prompt_prefix(model, role)
     chunks = chunk_markdown(text, max_chars=CHUNK_TOKENS * CHARS_PER_TOKEN)
+    if not chunks:
+        chunks = [text or " "]
     if prefix:
         # Prefix per chunk: each chunk is embedded as its own document, and
         # an unprefixed chunk would drift out of the pair-trained space.
@@ -212,7 +215,8 @@ def _post_multimodal(parts: list[dict], url: str,
                                      headers={"Content-Type":
                                               "application/json"})
         try:
-            d = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                d = json.loads(resp.read())
             return list(d["data"][0]["embedding"])
         except urllib.error.HTTPError as e:
             msg = e.read()[:300].decode("utf-8", "replace")

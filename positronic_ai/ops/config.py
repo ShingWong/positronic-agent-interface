@@ -61,10 +61,13 @@ def run(dir, *, key=None, value=None, brain=None, confirm=False,
         return cfg
     if "*.db" in key or "memory.db" in key or "brain_henry" in key:
         raise ValueError("PII path blocked")
-    if key == "live" and isinstance(value, str):
+    if key in ("live", "dedup", "capture_user") and isinstance(value, str):
         value = value.strip().lower() in _TRUE
-    if key == "dedup" and isinstance(value, str):
-        value = value.strip().lower() in _TRUE
+    if key in ("engine", "threat") and isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as ex:
+            raise ValueError(f"{key} must be valid JSON: {ex}") from ex
     if key in ("consolidate_every", "prune_every", "since_consolidate", "since_prune"):
         value = int(value)
     if key == "profile" and value == "archival" and not confirm:

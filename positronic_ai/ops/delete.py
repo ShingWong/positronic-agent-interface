@@ -28,7 +28,8 @@ import logging
 import shutil
 from pathlib import Path
 
-from ..config import load_config, save_config
+from ..config import brain_dir, load_config, save_config
+from .config import _mask
 
 log = logging.getLogger(__name__)
 
@@ -61,10 +62,10 @@ def run(dir, *, brain=None, force=False) -> dict:
         return {"ok": False, "warning": help_text, "brains": brains}
 
     cfg = _load(dir)
+    bdir = brain_dir(dir, name)
     exists = bool(cfg.get("brains", {}).get(name))
-    brain_dir = Path(dir) / ".positronic" / "brains" / name
-    db = str(brain_dir / "memory.db")
-    exists_on_disk = (brain_dir / "memory.db").exists() or brain_dir.exists()
+    db = str(bdir / "memory.db")
+    exists_on_disk = (bdir / "memory.db").exists() or bdir.exists()
     if not exists and not exists_on_disk:
         available = ", ".join(cfg.get("brains", {}).keys()) or "(none)"
         help_text = f'No brain named "{name}" here. Available: {available}'
@@ -82,9 +83,11 @@ def run(dir, *, brain=None, force=False) -> dict:
         }
 
     before = json.loads(json.dumps(cfg))
-    shutil.rmtree(brain_dir, ignore_errors=True)
+    shutil.rmtree(bdir, ignore_errors=True)
     if cfg.get("brains", {}).get(name):
         del cfg["brains"][name]
         save_config(dir, cfg)
     after = _load(dir)
+    _mask(before, False)
+    _mask(after, False)
     return {"ok": True, "deleted": name, "before": before, "after": after, "dbPath": db}

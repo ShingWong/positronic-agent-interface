@@ -36,6 +36,7 @@ from memeng.store import SQLiteStore
 from .config import (
     ALLOWED_EMBEDS,
     ALLOWED_PROFILES,
+    brain_dir,
     load_config,
     save_config,
 )
@@ -54,7 +55,7 @@ def init_brain(project_dir, name: str, profile: str, embed: str = "lexical", thr
     if embed not in ALLOWED_EMBEDS:
         raise ValueError(f"unknown embed choice: {embed}")
 
-    p = Path(project_dir) / ".positronic" / "brains" / name
+    p = brain_dir(project_dir, name)
     p.mkdir(parents=True, exist_ok=True)
     db_path = p / "memory.db"
     s = SQLiteStore(str(db_path))
@@ -100,10 +101,11 @@ def _register_brain_config(project_dir, name: str, profile: str, embed: str,
             _c.close()
         except Exception:  # noqa: BLE001 (fresh DB already has it)
             stored = brain_uuid
-    cfg["brains"][name] = {"profile": profile, "embed": embed,
-                           "uuid": stored}
+    entry = dict(existing)
+    entry.update({"profile": profile, "embed": embed, "uuid": stored})
     if threshold is not None:
-        cfg["brains"][name]["threshold"] = threshold
+        entry["threshold"] = threshold
+    cfg["brains"][name] = entry
     save_config(project_dir, cfg)
 
 
@@ -141,7 +143,7 @@ def adopt_brain(project_dir, name: str, profile: str, from_db: str,
     if not has:
         raise ValueError(f"not a memeng store (no episode table): {src}")
 
-    p = Path(project_dir) / ".positronic" / "brains" / name
+    p = brain_dir(project_dir, name)
     p.mkdir(parents=True, exist_ok=True)
     db_path = p / "memory.db"
     shutil.copy2(src, db_path)

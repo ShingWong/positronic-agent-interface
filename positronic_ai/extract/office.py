@@ -68,11 +68,25 @@ def _odt_rows(xml: bytes) -> list[str]:
     return out
 
 
-def _pandoc(path: str) -> str:
+_MAX_XML_BYTES = 16 * 1024 * 1024
+
+
+def _read_zip_member(z: zipfile.ZipFile, member: str, max_bytes: int = _MAX_XML_BYTES) -> bytes:
+    info = z.getinfo(member)
+    if info.file_size > max_bytes:
+        raise ValueError(f"zip member {member} exceeds {max_bytes} byte cap")
+    with z.open(info, "r") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"zip member {member} exceeds {max_bytes} byte cap")
+    return data
+
+
+def _pandoc(path: str, fmt: str = "docx") -> str:
     bin_ = shutil.which("pandoc")
     if not bin_:
         raise RuntimeError("pandoc not on PATH and stdlib parse failed")
-    r = subprocess.run([bin_, "-f", "docx", "-t", "markdown", path],
+    r = subprocess.run([bin_, "-f", fmt, "-t", "markdown", path],
                        capture_output=True, text=True, timeout=300,
                        check=False)
     if r.returncode != 0:
@@ -85,10 +99,10 @@ def office_to_markdown(path: str) -> str:
     if low.endswith(".docx"):
         try:
             with zipfile.ZipFile(path) as z:
-                paras = _docx_paras(z.read("word/document.xml"))
+                paras = _docx_paras(_read_zip_member(z, "word/document.xml"))
             return "\n\n".join(paras) + "\n"
         except (zipfile.BadZipFile, KeyError, ET.ParseError):
-            return _pandoc(path)
+            return _pandoc(path, fmt="docx")
     if low.endswith(".xlsx"):
         try:
             import openpyxl as _ox
@@ -96,25 +110,29 @@ def office_to_markdown(path: str) -> str:
             raise RuntimeError("openpyxl required for xlsx "
                                "(pip install openpyxl)")
         wb = _ox.load_workbook(path, read_only=True, data_only=True)
-        blocks = []
-        for ws in wb.worksheets:
-            rows = []
-            for row in ws.iter_rows(values_only=True):
-                cells = ["" if v is None else str(v) for v in row]
-                if any(c.strip() for c in cells):
-                    rows.append(" | ".join(cells))
-            if rows:
-                blocks.append("\n".join(rows))
-        wb.close()
+        try:
+            blocks = []
+            for ws in wb.worksheets:
+                rows = []
+                for row in ws.iter_rows(values_only=True):
+                    cells = ["" if v is None else str(v) for v in row]
+                    if any(c.strip() for c in cells):
+                        rows.append(" | ".join(cells))
+                if rows:
+                    blocks.append("\n".join(rows))
+        finally:
+            wb.close()
         if not blocks:
             return ""
         return "\n\n".join(blocks) + "\n"
     if low.endswith((".odt", ".ods")):
         try:
             with zipfile.ZipFile(path) as z:
-                xml = z.read("content.xml")
+                xml = _read_zip_member(z, "content.xml")
             paras = _odt_rows(xml)
             return "\n\n".join(paras) + "\n" if paras else ""
         except (zipfile.BadZipFile, KeyError, ET.ParseError):
-            return _pandoc(path)
+            if low.endswith(".odt"):
+                return _pandoc(path, fmt="odt")
+            raise
     raise ValueError(f"unsupported office suffix: {path}")

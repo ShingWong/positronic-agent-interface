@@ -189,7 +189,7 @@ def _eval_signals(spec: dict, *, sender, subject, body, sdom, hosts,
                         out.setdefault(sid, []).append("ip-link")
             elif kind == "punycode_link":
                 for h in hosts:
-                    if h.lower().startswith("xn--"):
+                    if any(lbl.startswith("xn--") for lbl in h.lower().split(".")):
                         out.setdefault(sid, []).append("punycode-link")
             elif kind == "lexicon":
                 if _hits_terms(sig.get("terms"), low):
@@ -343,14 +343,28 @@ def validate_category(cat: dict) -> None:
             raise ValueError(f"threat category missing {k!r}: {cat!r}")
     if not isinstance(cat["signals"], list) or not cat["signals"]:
         raise ValueError(f"threat category {cat['tag']!r} needs signals")
-    float(cat["threshold"])
+    try:
+        float(cat["priority"])
+        float(cat["threshold"])
+    except (TypeError, ValueError) as ex:
+        raise ValueError(f"threat category {cat['tag']!r} has non-numeric priority/threshold") from ex
     for sig in cat["signals"]:
         if not isinstance(sig, dict) or "kind" not in sig:
             raise ValueError(f"threat signal needs a kind: {sig!r}")
-        float(sig.get("weight", 1.0))
-        if sig["kind"] == "custom_text" and not sig.get("pattern"):
-            raise ValueError(
-                f"custom_text signal {sig.get('id')!r} needs a pattern")
+        try:
+            float(sig.get("weight", 1.0))
+        except (TypeError, ValueError) as ex:
+            raise ValueError(f"threat signal {sig.get('id')!r} has non-numeric weight") from ex
+        if sig["kind"] == "custom_text":
+            pat = sig.get("pattern")
+            if not pat or not isinstance(pat, str):
+                raise ValueError(
+                    f"custom_text signal {sig.get('id')!r} needs a pattern")
+            try:
+                re.compile(pat, re.IGNORECASE)
+            except re.error as ex:
+                raise ValueError(
+                    f"custom_text signal {sig.get('id')!r} has invalid regex: {ex}") from ex
 
 
 _KNOWN_KINDS = {"new_sender", "brand_context", "credential_link",

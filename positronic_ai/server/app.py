@@ -39,7 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 PROJECT_DIR = os.environ.get("POSITRONIC_PROJECT_DIR", os.getcwd())
-SERVER_HOST = os.environ.get("POSITRONIC_SERVER_HOST", "0.0.0.0")
+SERVER_HOST = os.environ.get("POSITRONIC_SERVER_HOST", "127.0.0.1")
 SERVER_PORT = int(os.environ.get("POSITRONIC_SERVER_PORT", "8080"))
 
 log = logging.getLogger(__name__)
@@ -192,9 +192,12 @@ app = FastAPI(title="Positronic AI Server",
               description="PAI verbs as REST endpoints",
               version="0.1.0")
 
+_CORS_RAW = os.environ.get("POSITRONIC_CORS_ORIGINS", "").strip()
+_CORS_ORIGINS = ([o.strip() for o in _CORS_RAW.split(",") if o.strip()]
+                 if _CORS_RAW else ["http://localhost", "http://127.0.0.1"])
 app.add_middleware(CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials="*" not in _CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -208,6 +211,8 @@ def health():
 @app.post("/ingest")
 def ingest(req: IngestMailRequest):
     from positronic_ai.ops.ingest import run as _run
+    if (refused := isolation_guard()) is not None:
+        return refused
     brain = resolve_brain(req.brain)
     # Replays must not pay for extraction: this probe is a cheap indexed
     # lookup, while the extractors below can each run for minutes.
@@ -312,6 +317,8 @@ def ingest(req: IngestMailRequest):
 @app.post("/tag")
 def tag(req: TagRequest):
     from positronic_ai.ops.tag import run as _run
+    if (refused := isolation_guard()) is not None:
+        return refused
     brain = resolve_brain(req.brain)
     return _run(PROJECT_DIR, brain=brain, episode_id=req.episode_id,
                 message_id=req.message_id, tag=req.tag)
@@ -320,6 +327,8 @@ def tag(req: TagRequest):
 @app.post("/attach-text")
 def attach_text(req: AttachRequest):
     from positronic_ai.ops.attach import run as _run
+    if (refused := isolation_guard()) is not None:
+        return refused
     brain = resolve_brain(req.brain)
     return _run(PROJECT_DIR, brain=brain, message_id=req.message_id,
                 filename=req.filename, content_b64=req.content_b64)
@@ -331,9 +340,10 @@ def recall(req: RecallRequest):
     if (refused := isolation_guard()) is not None:
         return refused
     brains = [MAIL_BRAIN] if MAIL_BRAIN else req.brains
-    return _run(PROJECT_DIR, req.text, k=req.k, brains=brains,
+    return _run(PROJECT_DIR, req.text, k=max(1, int(req.k)), brains=brains,
                 consolidation=req.consolidation,
-                context_window=req.context_window, threat=req.threat,
+                context_window=max(0, int(req.context_window)),
+                threat=req.threat,
                 exhaustive=req.exhaustive)
 
 
@@ -342,12 +352,12 @@ def query(req: QueryRequest):
     from positronic_ai.ops.query import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    brain = MAIL_BRAIN or req.brain
+    brain = MAIL_BRAIN or sanitize_brain(req.brain)
     return _run(PROJECT_DIR, brain=brain, text=req.text, sql=req.sql,
                 cue=req.cue, objects=req.objects, anchors=req.anchors,
-                sightings=req.sightings, k=req.k,
+                sightings=req.sightings, k=max(1, int(req.k)),
                 consolidation=req.consolidation,
-                context_window=req.context_window)
+                context_window=max(0, int(req.context_window)))
 
 
 @app.post("/ask")
@@ -365,7 +375,8 @@ def brain_test(req: BrainTestRequest):
     from positronic_ai.ops.brain_test import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    return _run(PROJECT_DIR, brain=MAIL_BRAIN or req.brain, k=req.k)
+    return _run(PROJECT_DIR, brain=MAIL_BRAIN or sanitize_brain(req.brain),
+                k=max(1, int(req.k)))
 
 
 @app.get("/info")
@@ -375,10 +386,10 @@ def info():
         return refused
     out = _run(PROJECT_DIR)
     if MAIL_BRAIN:
-        # Pinned instance: disclose only the served brain.
+        # Pinned instance: disclose only the served brain (never leak others).
         brains = out.get("brains") or {}
-        if MAIL_BRAIN in brains:
-            out["brains"] = {MAIL_BRAIN: brains[MAIL_BRAIN]}
+        out["brains"] = ({MAIL_BRAIN: brains[MAIL_BRAIN]}
+                         if MAIL_BRAIN in brains else {})
     return out
 
 
@@ -402,6 +413,8 @@ def vitals():
     from pathlib import Path
 
     from positronic_ai.ops.stats import run as _stats
+    if (refused := isolation_guard()) is not None:
+        return refused
     brain = MAIL_BRAIN
     out: dict = {"brain": brain, "episodes": 0, "db_mb": 0.0,
                  "vision_fires": 0, "threats": {}, "archive": {}}
@@ -413,22 +426,24 @@ def vitals():
             out["db_mb"] = round(db.stat().st_size / 1048576, 1)
             c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             try:
-                uuid_row = c.execute(
-                    "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
-            except Exception:  # noqa: BLE001 — old brains may lack meta
-                uuid_row = None
-            out["uuid"] = uuid_row[0] if uuid_row else ""
-            out["episodes"] = c.execute(
-                "SELECT COUNT(*) FROM episode").fetchone()[0]
-            out["vision_fires"] = c.execute(
-                "SELECT COUNT(*) FROM episode WHERE "
-                "json_extract(features_json,'$.vision_restructured')=1"
-            ).fetchone()[0]
-            for tag, n in c.execute(
-                    "SELECT COALESCE(json_extract(features_json,'$.threat_tag'),"
-                    "'clean'), COUNT(*) FROM episode GROUP BY 1"):
-                out["threats"][tag or "clean"] = n
-            c.close()
+                try:
+                    uuid_row = c.execute(
+                        "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
+                except Exception:  # noqa: BLE001 — old brains may lack meta
+                    uuid_row = None
+                out["uuid"] = uuid_row[0] if uuid_row else ""
+                out["episodes"] = c.execute(
+                    "SELECT COUNT(*) FROM episode").fetchone()[0]
+                out["vision_fires"] = c.execute(
+                    "SELECT COUNT(*) FROM episode WHERE "
+                    "json_extract(features_json,'$.vision_restructured')=1"
+                ).fetchone()[0]
+                for tag, n in c.execute(
+                        "SELECT COALESCE(json_extract(features_json,'$.threat_tag'),"
+                        "'clean'), COUNT(*) FROM episode GROUP BY 1"):
+                    out["threats"][tag or "clean"] = n
+            finally:
+                c.close()
     with contextlib.suppress(Exception):
         du = shutil.disk_usage(str(db.parent) if db.exists() else PROJECT_DIR)
         out["archive"] = {"total_gb": round(du.total / 1073741824, 1),

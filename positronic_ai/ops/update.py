@@ -52,28 +52,50 @@ def _cache_dir() -> Path:
     p.mkdir(parents=True, exist_ok=True)
     return p
 
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_job_id(job_id: str) -> str:
+    if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
+        raise ValueError(f"invalid job_id: {job_id!r}")
+    return job_id
+
+
 def get_log_path(job_id: str) -> str:
-    return str(_cache_dir() / f"update-{job_id}.log")
+    return str(_cache_dir() / f"update-{_validate_job_id(job_id)}.log")
 
 def get_lock_path(job_id: str) -> str:
     return get_log_path(job_id) + ".lock"
 
 def read_status(job_id: str) -> dict:
     """Return {jobId, status: "running"|"done", exitCode, logTail, logPath}."""
+    job_id = _validate_job_id(job_id)
     log_path = get_log_path(job_id)
     p = Path(log_path)
     tail = p.read_text().split("\n")[-200:] if p.exists() else []
     lock = Path(get_lock_path(job_id)).exists()
+    exit_p = Path(log_path + ".exit")
+    exit_code = None
+    if exit_p.exists():
+        try:
+            exit_code = int(exit_p.read_text().strip())
+        except ValueError:
+            exit_code = None
     status = "running" if lock else ("done" if p.exists() else "running")
-    return {"jobId": job_id, "status": status, "exitCode": None,
+    return {"jobId": job_id, "status": status, "exitCode": exit_code,
             "logTail": tail, "logPath": log_path}
 
 def spawn_job(job_id: str, cmd: str) -> str:
     """Detach a bash job tee-ing output to the log; return the log path."""
+    job_id = _validate_job_id(job_id)
     log_path = get_log_path(job_id)
-    Path(get_lock_path(job_id)).write_text(str(os.getpid()))
-    full = (f"{cmd} 2>&1 | tee {shlex.quote(log_path)}; "
-            f"echo $? > {shlex.quote(log_path + '.exit')}")
+    lock_path = get_lock_path(job_id)
+    Path(lock_path).write_text(str(os.getpid()))
+    full = (f"set -o pipefail; "
+            f"{{ {cmd}; }} 2>&1 | tee {shlex.quote(log_path)}; "
+            f"rc=${{PIPESTATUS[0]}}; "
+            f"echo \"$rc\" > {shlex.quote(log_path + '.exit')}; "
+            f"rm -f {shlex.quote(lock_path)}")
     subprocess.Popen(["bash", "-c", full], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
@@ -82,15 +104,11 @@ def spawn_job(job_id: str, cmd: str) -> str:
 def run(*, check=False, pin=None, status=None, tail=None, dir=None) -> dict:
     d = dir or os.getcwd()
     if check:
-        cmd = (
-            f"git -C {shlex.quote(str(d))} ls-remote --heads origin 2>&1 | head; "
-            f"echo '---'; "
-            f"git -C {shlex.quote(str(d))} rev-list --count "
-            f"HEAD..origin/beta 2>&1 | head -1")
-        r = subprocess.run(["bash", "-c", cmd],
-                           capture_output=True, text=True, check=False)
-        m = re.search(r"\d+", r.stdout or "")
-        behind = int(m.group(0)) if m else 0
+        r = subprocess.run(
+            ["git", "-C", str(d), "rev-list", "--count", "HEAD..origin/beta"],
+            capture_output=True, text=True, check=False)
+        out_str = (r.stdout or "").strip()
+        behind = int(out_str) if r.returncode == 0 and out_str.isdigit() else 0
         return {"behind": behind, "engramTagDiff": None,
                 "npmOutdated": False, "logTail": []}
     if status:

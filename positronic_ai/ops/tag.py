@@ -40,31 +40,32 @@ def run(dir, *, brain=None, episode_id=None, message_id=None,
         s, _e = open_engine(dir, name)
     except FileNotFoundError as ex:
         return {"ok": False, "error": str(ex)}
-    row = None
-    if episode_id:
-        row = s.conn.execute(
-            "SELECT id, features_json FROM episode WHERE id=?",
-            (str(episode_id),)).fetchone()
-    elif message_id:
-        from .ingest import normalize_message_id
-        mid = normalize_message_id(message_id)
-        row = s.conn.execute(
-            "SELECT id, features_json FROM episode WHERE kind='message' "
-            "AND json_extract(features_json,'$.message_id') = ? LIMIT 1",
-            (mid,)).fetchone()
-    if row is None:
+    try:
+        row = None
+        if episode_id:
+            row = s.conn.execute(
+                "SELECT id, features_json FROM episode WHERE id=?",
+                (str(episode_id),)).fetchone()
+        elif message_id:
+            from .ingest import normalize_message_id
+            mid = normalize_message_id(message_id)
+            row = s.conn.execute(
+                "SELECT id, features_json FROM episode WHERE kind='message' "
+                "AND json_extract(features_json,'$.message_id') = ? LIMIT 1",
+                (mid,)).fetchone()
+        if row is None:
+            return {"ok": False, "error": "episode not found"}
+        feat = json.loads(row["features_json"])
+        feat["threat_tag"] = tag
+        feat["threat_reasons"] = ["manual"]
+        s.conn.execute("UPDATE episode SET features_json=? WHERE id=?",
+                       (json.dumps(feat), row["id"]))
+        subj = feat.get("subject_norm") or ""
+        body = feat.get("body_text") or ""
+        s.conn.execute("DELETE FROM episode_fts WHERE id=?", (row["id"],))
+        if (subj + " " + body).strip():
+            s.fts_upsert(row["id"], f"{subj} threat:{tag} {body}".strip())
+        s.conn.commit()
+        return {"ok": True, "brain": name, "episode_id": row["id"], "tag": tag}
+    finally:
         close_engine(s)
-        return {"ok": False, "error": "episode not found"}
-    feat = json.loads(row["features_json"])
-    feat["threat_tag"] = tag
-    feat["threat_reasons"] = ["manual"]
-    s.conn.execute("UPDATE episode SET features_json=? WHERE id=?",
-                   (json.dumps(feat), row["id"]))
-    subj = feat.get("subject_norm") or ""
-    body = feat.get("body_text") or ""
-    s.conn.execute("DELETE FROM episode_fts WHERE id=?", (row["id"],))
-    if (subj + " " + body).strip():
-        s.fts_upsert(row["id"], f"{subj} threat:{tag} {body}".strip())
-    s.conn.commit()
-    close_engine(s)
-    return {"ok": True, "brain": name, "episode_id": row["id"], "tag": tag}

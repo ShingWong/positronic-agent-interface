@@ -26,7 +26,7 @@
 import logging
 from pathlib import Path
 
-from ..config import load_config
+from ..config import brain_dir, load_config
 from ..engine import close_engine, open_engine
 
 log = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def run(dir, *, brain=None) -> dict:
     out = {"brains": {}}
     for name, bcfg in (brains or {}).items():
         bcfg = bcfg or {}
-        db = Path(dir) / ".positronic" / "brains" / name / "memory.db"
+        db = brain_dir(dir, name) / "memory.db"
         if not db.exists():
             continue  # missing db → skip that brain
         profile = bcfg.get("profile") or "balanced"

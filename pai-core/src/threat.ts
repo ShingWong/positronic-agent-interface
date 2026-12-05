@@ -31,7 +31,7 @@ const CRED_RE = /\b(login|log in|sign in|verify|password|credential|2fa|one-time
 const BRANDS = ["adobe", "microsoft", "apple", "google", "amazon", "paypal", "dhl", "fedex"];
 
 const SCAM_RE =
-  /\b(beneficiar|inheritance|advance fee|overdue invoice|wire transfer|gift ?cards?|crypto wallet|private key|recovery phrase|nigerian|prince)\b/i;
+  /\b(beneficiar\w*|inheritance|advance fee|overdue invoice|wire transfer|gift ?cards?|crypto wallet|private key|recovery phrase|nigerian|prince)\b/i;
 const SPAM_RE =
   /\b(enlargement|viagra|cialis|crypto giveaway|double your|lottery (win|prize)|miracle (cure|pills?))\b/i;
 
@@ -77,7 +77,7 @@ export function scoreThreat(
       reasons.push(cred ? `credential-link:${hl}` : `foreign-link:${hl}`);
     }
     if (/^\d+\.\d+\.\d+\.\d+$/.test(hl)) reasons.push("ip-link");
-    if (hl.startsWith("xn--")) reasons.push("punycode-link");
+    if (hl.split(".").some((lbl) => lbl.startsWith("xn--"))) reasons.push("punycode-link");
   }
 
   let tag: ThreatTag = "clean";
@@ -94,5 +94,5 @@ export function scoreThreat(
     tag = "spam";
     reasons.push("spam-lexicon");
   }
-  return { tag, reasons };
+  return { tag, reasons: [...new Set(reasons)] };
 }

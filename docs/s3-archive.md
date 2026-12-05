@@ -1,15 +1,15 @@
-# S3 WORM Archive — ops runbook (ai-test, 2026-09-24)
+# S3 WORM Archive — ops runbook
 
 MinIO holds the immutable mail copy; the brain holds the searchable copy.
-Postgres (web2 `archive_volumes`) holds only the endpoint registry —
+Postgres (`archive_volumes`) holds only the endpoint registry —
 no credentials there.
 
 ## Topology
 
 | Instance | API | Console | Data bind | Size | Bucket | Retention |
 |---|---|---|---|---|---|---|
-| `minio-test` | `:9000` | `:9001` | `~/s3-test/minio` | 2.0T (`/dev/sdc`) | `mail-archive-test` | GOVERNANCE 30d |
-| `minio-archive` | `:9002` | `:9003` | `~/s3-archive/minio` | 4.0T (`/dev/sda1`) | `mail-archive` | COMPLIANCE 7y |
+| `minio-test` | `:9000` | `:9001` | `/var/lib/minio-test` | 2.0T | `mail-archive-test` | GOVERNANCE 30d |
+| `minio-archive` | `:9002` | `:9003` | `/var/lib/minio-archive` | 4.0T | `mail-archive` | COMPLIANCE 7y |
 
 - Docker containers (image `quay.io/minio/minio:latest`,
   `restart unless-stopped`, `server /data --console-address :9001`).
@@ -20,9 +20,9 @@ no credentials there.
 
 ## Credentials
 
-- Root user `minioadmin`. Password: `~/.minio-root-pw`
-  (mode 600, ai-test only). Rotated 2026-09-22 (was `CHANGE-ME-...`).
-- PAI runtime copy: `~/.config/positronic-s3.env` (mode 600),
+- Root user `minioadmin`. Store the root password in a mode-600 secrets file
+  outside the repository and rotate regularly.
+- PAI runtime env file (mode 600),
   loaded via `EnvironmentFile=` in `positronic-server.service`:
   `POSITRONIC_S3_ENDPOINT` (= `http://127.0.0.1:9002`),
   `POSITRONIC_S3_BUCKET` (= `mail-archive`),
@@ -62,24 +62,21 @@ no credentials there.
 ## Procedures
 
 - Health: `curl http://localhost:9000/minio/health/live` (`:9002` likewise);
-  from web2 use `http://192.0.2.19:9000|9002/...`. Anonymous bucket
+  from another host use `http://<archive-host>:9000|9002/...`. Anonymous bucket
   listing returns 403 (expected — auth on).
 - Verify lock: `mc stat <alias>/<bucket>` (LockConfiguration) and
   `mc retention info <alias>/<bucket>/<key>` per object.
-- Rotate root: new pw to `~/.minio-root-pw`, then per container
+- Rotate root: write new password to your root secrets file, then per container
   `docker stop/rm`, `docker run` with same ports/binds +
   `-e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=...`,
-  refresh `mc alias set`, update `positronic-s3.env`, restart service.
-- WORM proof (2026-09-22): plain `mc rm` on a locked object only
+  refresh `mc alias set`, update the PAI S3 env file, restart service.
+- WORM proof: plain `mc rm` on a locked object only
   writes a delete marker — versions retained; `envelope.json`
   reported `COMPLIANCE, expiring in 2556 days`.
 
 ## Warnings
 
-- `mail-archive` is COMPLIANCE: not even root can delete before 2033.
-  Prove new code against `mail-archive-test` first. The 2026-09-22
-  proof objects (`s3-proof-001@local`, ~554B) are locked to 2033 —
-  leave them as the permanent WORM demo.
-- Historical backfill (729 episodes in `sam_sersargroup_com`) is NOT
-  done — only new ingests archive. Backfill writes to compliance are
-  forever; review the batch before running.
+- `mail-archive` is COMPLIANCE: not even root can delete before retention expiry.
+  Prove new code against `mail-archive-test` first.
+- Historical backfill is NOT automatic — only new ingests archive.
+  Backfill writes to compliance are forever; review the batch before running.

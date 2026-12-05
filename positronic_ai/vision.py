@@ -121,7 +121,7 @@ def detect_table(text: str, min_rows: int = 8) -> tuple[bool, dict]:
     nohdr = [ln for ln in content if not _HDR_RE.search(ln.strip())]
     sig["hdr_lines"] = len(content) - len(nohdr)
     struct = [ln for ln in nohdr if not _is_linky(ln)]
-    sig["link_lines"] = len(content) - len(struct)
+    sig["link_lines"] = len(nohdr) - len(struct)
     if not struct:
         return False, sig
     pipe_rows = sum(1 for ln in struct if ln.count("|") >= 2)
@@ -158,7 +158,8 @@ def restructure_table(text: str, url: str, timeout: int = 300) -> str:
             u.rstrip("/") + "/v1/chat/completions", data=body,
             headers={"Content-Type": "application/json"})
         try:
-            d = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                d = json.loads(resp.read())
             return d["choices"][0]["message"]["content"].strip()
         except Exception as e:  # noqa: BLE001 (try next URL)
             last_err = e

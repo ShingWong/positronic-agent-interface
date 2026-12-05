@@ -66,6 +66,9 @@ def _parse(argv) -> tuple[list[str], dict]:
     i, n = 0, len(argv)
     while i < n:
         a = argv[i]
+        if a == "--":
+            args.extend(argv[i + 1:])
+            break
         if not a.startswith("--"):
             args.append(a)
             i += 1

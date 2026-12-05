@@ -8,6 +8,12 @@
     },
     {
       "file": "pai-core/src/compose.ts",
+      "label": "IP address",
+      "match": "100.100.100.200",
+      "reason": "Alibaba Cloud metadata endpoint the SSRF guard exists to block; not infrastructure."
+    },
+    {
+      "file": "pai-core/src/compose.ts",
       "label": "Internal hostname",
       "match": "metadata.google.internal",
       "reason": "Cloud metadata hostname the SSRF guard exists to block; not infrastructure."

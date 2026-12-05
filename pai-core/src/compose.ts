@@ -269,8 +269,8 @@ export function filterWebhookPayload(
   return out;
 }
 
-/** Example-only SSRF guard for rule webhook URLs (user-configured, so
- * loopback is allowed; cloud metadata and non-http schemes are not). */
+/** SSRF guard for rule webhook URLs (user-configured, so loopback is allowed;
+ * cloud metadata endpoints, link-local ranges, and non-http schemes are not). */
 export function assertSafeWebhookUrl(url: string): void {
   let u: URL;
   try {
@@ -281,7 +281,20 @@ export function assertSafeWebhookUrl(url: string): void {
   if (u.protocol !== "http:" && u.protocol !== "https:") {
     throw new Error("Webhook URL must be http(s).");
   }
-  if (u.hostname === "169.254.169.254" || u.hostname === "metadata.google.internal") {
+  const host = u.hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  if (
+    host === "169.254.169.254" ||
+    host.startsWith("169.254.") ||
+    host === "100.100.100.200" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host === "fd00:ec2::254" ||
+    host.startsWith("fe80:") ||
+    host.startsWith("::ffff:169.254.") ||
+    host.startsWith("::ffff:a9fe:") ||
+    host === "::ffff:100.100.100.200" ||
+    host === "::ffff:6464:64c8"
+  ) {
     throw new Error("Webhook host blocked.");
   }
 }
@@ -301,7 +314,7 @@ export function validateMove(
   confirmed: unknown,
   bulkThreshold: number,
 ): { ok: boolean; reason?: string } {
-  if (!count) return { ok: false, reason: "(no matches — nothing to move)" };
+  if (!count || count <= 0) return { ok: false, reason: "(no matches — nothing to move)" };
   if (count > bulkThreshold && confirmed !== true) {
     return { ok: false, reason: `Bulk set (${count}). Report the count and ask for confirmation first.` };
   }
@@ -314,9 +327,14 @@ export function validateEmpty(
   confirmed: unknown,
   typedName: unknown,
 ): { ok: boolean; reason?: string } {
-  const base = folder.split("/").pop() || folder;
+  const parts = folder.replace(/\\/g, "/").split("/").filter(Boolean);
+  const base = parts.pop() || folder.trim();
+  const baseLow = base.toLowerCase();
   if (confirmed !== true) return { ok: false, reason: `"${folder}" holds ${count} — confirm explicitly to empty it.` };
-  if ((base === "Inbox" || base === "Archive") && typedName !== base) {
+  if (
+    (baseLow === "inbox" || baseLow === "archive") &&
+    String(typedName ?? "").trim().toLowerCase() !== baseLow
+  ) {
     return { ok: false, reason: `Retype "${base}" to empty it.` };
   }
   return { ok: true };

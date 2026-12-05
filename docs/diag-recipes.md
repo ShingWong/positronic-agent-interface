@@ -42,7 +42,7 @@ verdict line, so the count is mails.
 ## 3. Snowshoe detector: unknown EHLO plus throwaway domains
 
     SELECT COUNT(*) c FROM episode WHERE level='event'
-      AND features_json LIKE '%client=unknown[104.168.13%'
+      AND features_json LIKE '%client=unknown[198.51.100.%'
 
 Result here: 12 lines from one /24, each arriving as `client=unknown[...]`
 -- no reverse DNS, no EHLO forgery attempted. Cross-check the sender
@@ -62,7 +62,7 @@ Find the queue id by sender and recipient:
 
 Then open each queue id:
 
-    positronic query --object message:queue:303B1142F0D37 --brain mx1
+    positronic query --object message:queue:4ABC1234DEF00 --brain mx1
 
 The dossier names every session that touched the message (`carried_by`)
 across the filter re-injection (pre-filter and post-filter queue ids link

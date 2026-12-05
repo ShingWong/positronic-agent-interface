@@ -138,7 +138,7 @@ def extract_attachments(raw: bytes) -> list[dict]:
                             "status": "deferred", "content_md": None,
                             "reason": "TNEF: no CLI/runtime available"})
                 continue
-            ext = _extension(fname or f"part-{mime.split('/')[-1]}")
+            ext = _extension(fname or f"part.{mime.split('/')[-1]}")
             out.append(_extract_one(part, fname, ext, mime))
             continue
         except Exception as ex:  # noqa: BLE001 — one part never kills the mail
@@ -201,7 +201,8 @@ def _extract_by_ext(data: bytes, ext: str, fname: str):
             return f"eml parse error: {ex}"
     if ext in ("zip",):
         try:
-            names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                names = zf.namelist()[:500]
             return "\n".join(names) if names else "(empty zip)"
         except Exception as ex:  # noqa: BLE001 — corrupt zip deferred
             return f"zip listing error: {ex}"

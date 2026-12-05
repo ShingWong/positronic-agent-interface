@@ -58,6 +58,7 @@ def run(dir, text, *, k=8, brains=None, consolidation=None,
     expands each hit's snippet to the ±N τ-adjacent stream neighbors
     (reunites premise+answer split by per-message chunking).
     """
+    k = max(1, int(k)) if k is not None else 8
     text = (text or "").strip()
     if not text and not threat:
         return {"results": []}
@@ -169,6 +170,7 @@ def _fts_count(db, text) -> int:
     q = _fts_or_query(text)
     if not q:
         return 0
+    c = None
     try:
         c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         n = c.execute("SELECT COUNT(*) FROM episode_fts f "
@@ -176,10 +178,12 @@ def _fts_count(db, text) -> int:
                       "WHERE episode_fts MATCH ? "
                       "AND json_extract(e.features_json,"
                       "'$.superseded_by') IS NULL", (q,)).fetchone()[0]
-        c.close()
         return int(n)
     except Exception:  # noqa: BLE001 — count is advisory, never fatal
         return 0
+    finally:
+        if c is not None:
+            c.close()
 
 
 def _kind_snippet(row, feats) -> str:
@@ -252,6 +256,7 @@ def _merge_threat_hits(dir, name, db, threat, k, ranked) -> None:
         rows = c.execute(
             "SELECT id, kind, features_json, tau, wall FROM episode "
             f"WHERE kind='message' AND {cond} "
+            "AND json_extract(features_json,'$.superseded_by') IS NULL "
             "ORDER BY tau DESC LIMIT ?", (*params, k)).fetchall()
         for i, row in enumerate(rows):
             try:

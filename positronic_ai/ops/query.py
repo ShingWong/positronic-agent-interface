@@ -33,10 +33,17 @@ import logging
 import math
 import time
 
-from ..config import load_config
+from ..config import brain_dir, load_config
 from ..engine import close_engine, open_engine
 
 log = logging.getLogger(__name__)
+
+MAX_SQL_ROWS = 10_000
+_SQL_TIMEOUT_SEC = 5.0
+_RO_PRAGMAS = frozenset({
+    "TABLE_INFO", "TABLE_XINFO", "TABLE_LIST", "INDEX_LIST",
+    "INDEX_INFO", "INDEX_XINFO", "FOREIGN_KEY_LIST", "DATABASE_LIST",
+})
 
 USAGE = ("positronic query <text> --brain <name> --k <n> | --sql <SQL> "
          "| --cue <text> | --anchors | --objects | --sightings "
@@ -65,22 +72,53 @@ def _check_readonly(sql: str) -> None:
     stripped = sql.strip().rstrip(";").strip()
     if ";" in stripped:
         raise ValueError("only single statements are accepted")
-    first = re.split(r"\s|\(|/", stripped, maxsplit=1)[0].upper()
+    # Strip leading SQL comments so `-- comment\nDELETE` cannot hide the verb.
+    no_comments = re.sub(r"^\s*(?:--[^\n]*\n|/\*[\s\S]*?\*/\s*)+", "", stripped)
+    first = re.split(r"\s|\(|/", no_comments, maxsplit=1)[0].upper()
     # WITH ... SELECT is a read; WITH ... DELETE/UPDATE is not, so check
     # the whole statement for write keywords outside string literals.
     if first == "WITH":
-        nos = re.sub(r"'(?:[^']|'')*'", "''", stripped)
+        nos = re.sub(r"'(?:[^']|'')*'", "''", no_comments)
         if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|ATTACH|"
                      r"DETACH|REPLACE|VACUUM|PRAGMA)\b", nos, re.IGNORECASE):
             raise ValueError("only reads are accepted (SELECT/WITH..SELECT)")
         return
-    # EXPLAIN SELECT is a read about a read; PRAGMA table_info is how the
-    # pairing LLM learns the schema. Everything else goes through the
-    # same gate as writes: unknown means refused, not executed.
-    if first in ("SELECT", "EXPLAIN", "PRAGMA"):
+    if first == "SELECT":
+        return
+    if first == "EXPLAIN":
+        rest = re.sub(r"^EXPLAIN(?:\s+QUERY\s+PLAN)?\s+", "", no_comments,
+                      flags=re.IGNORECASE)
+        _check_readonly(rest)
+        return
+    if first == "PRAGMA":
+        # Allow only read-only schema introspection PRAGMAs without assignment (=).
+        if "=" in no_comments:
+            raise ValueError("only read-only schema PRAGMAs are accepted")
+        m = re.match(r"^PRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)",
+                     no_comments, re.IGNORECASE)
+        if not m or m.group(1).upper() not in _RO_PRAGMAS:
+            raise ValueError("only read-only schema PRAGMAs are accepted")
         return
     raise ValueError(f"only reads are accepted (SELECT/WITH..SELECT), "
                      f"got {first or '(empty)'}")
+
+
+def _exec_readonly_sql(db_path, sql: str) -> list[dict]:
+    """Execute validated read-only SQL on an isolated RO SQLite connection."""
+    import sqlite3
+    _check_readonly(sql)
+    ro = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    ro.row_factory = sqlite3.Row
+    deadline = time.monotonic() + _SQL_TIMEOUT_SEC
+    ro.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)
+    try:
+        ro.execute("PRAGMA query_only = ON")
+        cur = ro.execute(sql)
+        rows = cur.fetchmany(MAX_SQL_ROWS)
+        return [dict(r) for r in rows]
+    finally:
+        ro.set_progress_handler(None, 0)
+        ro.close()
 
 def _human(parsed) -> str:
     if isinstance(parsed, list):
@@ -215,7 +253,7 @@ def run(dir, *, brain=None, text=None, sql=None, cue=None,
         range_=False, since=None, until=None, stream=None,
         describe=False) -> dict:
     brain = brain or next(iter(load_config(dir).get("brains", {})), None) or "kairos"
-    k = k or 8
+    k = max(1, int(k)) if k is not None else 8
     try:
         s, e = open_engine(dir, brain)
     except FileNotFoundError as ex:
@@ -229,8 +267,8 @@ def run(dir, *, brain=None, text=None, sql=None, cue=None,
             out["human"] = _human_describe(info)
             return out
         if sql:
-            _check_readonly(sql)
-            rows = [dict(r) for r in s.conn.execute(sql).fetchall()]
+            db_path = brain_dir(dir, brain) / "memory.db"
+            rows = _exec_readonly_sql(db_path, sql)
         elif object_ref:
             if ":" not in object_ref:
                 raise ValueError(

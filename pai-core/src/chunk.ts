@@ -52,10 +52,12 @@ export function chunkMarkdown(
   }
   const chunks: string[] = [];
   let cur = "";
+  const tailCap = Math.max(1, Math.floor(maxChars / 4));
   for (const u of units) {
     if (cur && cur.length + 2 + u.length > maxChars) {
       chunks.push(cur);
-      const tail = overlapSents ? sentences(cur).slice(-overlapSents).join(" ") : "";
+      let tail = overlapSents ? sentences(cur).slice(-overlapSents).join(" ") : "";
+      if (tail.length > tailCap) tail = tail.slice(-tailCap).trimStart();
       cur = tail ? `${tail} ${u}`.trim() : u;
     } else {
       cur = cur ? `${cur}  ${u}`.trim() : u;

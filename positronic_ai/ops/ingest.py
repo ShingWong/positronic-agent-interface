@@ -84,93 +84,100 @@ def run(dir, text, *, brain=None, kind="message", arousal=0.5, subject=None,
     name = brain or next(iter(cfg.get("brains", {})), None)
     if not name:
         raise ValueError("no brains configured — run positronic init")
+    text = "" if text is None else str(text)
     s, e = open_engine(dir, name)
+    closed = False
+    try:
+        mid = normalize_message_id(message_id)
+        if mid:
+            dup = _dup_result(s.conn, mid)
+            if dup is not None:
+                return dup
 
-    mid = normalize_message_id(message_id)
-    if mid:
-        dup = _dup_result(s.conn, mid)
-        if dup is not None:
+        dedup_eff = cfg.get("dedup") if dedup is None else dedup
+        if kind == "message" and dedup_eff and not mid:
+            row = s.conn.execute(
+                "SELECT features_json FROM episode WHERE kind='message' "
+                "AND json_extract(features_json,'$.role') = ? "
+                "ORDER BY tau DESC LIMIT 1", (role,)).fetchone()
+            if row is not None:
+                last = json.loads(row["features_json"]).get("body_text")
+                if last == text:
+                    return {"duplicate": True, "skipped": True, "tau": None}
+
+        subj = subject or text[:80]
+        body = text
+        vision_used = False
+        vision_error = ""
+        table_sig: dict = {}
+        if kind == "message":
+            import os as _os
+            from ..vision import detect_table, maybe_restructure
+            tbl, table_sig = detect_table(text)
+            if tbl:
+                env_vurl = _os.environ.get("POSITRONIC_VISION_URL", "").strip()
+                vurl = ((cfg.get("embed") or {}).get("vision_url")
+                        or (env_vurl if env_vurl.lower() != "off" else ""))
+                if vurl:
+                    try:
+                        body, vision_used = maybe_restructure(text, vurl)
+                    except Exception as ex:  # noqa: BLE001 (vision down: keep raw, FTS still works)
+                        vision_error = str(ex)[:200]
+        features = {"subject_norm": subj, "body_text": body,
+                    "arousal": arousal, "role": role}
+        # Telemetry: always store table signals so detection can be reviewed
+        # and the threshold refined from real mail.
+        if table_sig:
+            features["table_sig"] = table_sig
+        if vision_used:
+            features["vision_restructured"] = True
+            features["body_raw"] = text
+        if vision_error:
+            features["vision_error"] = vision_error
+        if sender:
+            features["sender"] = str(sender)
+        if date:
+            features["date"] = str(date)
+        if mid:
+            features["message_id"] = mid
+        if attachment_names:
+            features["attachments"] = list(attachment_names)
+        verdict = {"tag": "clean", "reasons": []}
+        if threat and kind == "message" and sender:
+            hist = s.conn.execute(
+                "SELECT COUNT(*) c FROM episode WHERE kind='message' "
+                "AND json_extract(features_json,'$.sender') = ?",
+                (str(sender),)).fetchone()
+            from ..threat import score_threat, spec_from_config
+            bcfg = (cfg.get("brains") or {}).get(name) or {}
+            spec = spec_from_config(bcfg)
+            if spec.get("disabled"):
+                verdict = {"tag": "clean", "reasons": [], "scores": {}}
+            else:
+                verdict = score_threat(sender, subj, body,
+                                       (hist["c"] if hist else 0), spec=spec)
+            features["threat_tag"] = verdict["tag"]
+            features["threat_reasons"] = verdict["reasons"]
+        r = e.new_event(Event(stream=f"positronic:{name}", kind=kind,
+                              persons=["p_kairos"], wall=datetime.now(timezone.utc),
+                              features=features))
+        out = {"tau": r.tau, "encoded": bool(r.verdict.encoded), "episode_id": str(r.episode_id)}
+        out["vision_used"] = vision_used
+        if vision_error:
+            out["vision_error"] = vision_error
+        emb = getattr(e, "_embedder", None)
+        out["embedded"] = bool(emb)
+        if not emb:
+            out["embed_reason"] = "no embedder bound (init --embed local + local_url)"
+        # Release our write connection BEFORE the auto hooks below: they open the
+        # same brain again (consolidate -> ingest, prune -> engine), and two open
+        # writers on one file is how this verb used to hand "database is locked"
+        # to whatever ran next in the same process.
+        close_engine(s)
+        closed = True
+    finally:
+        if not closed:
             close_engine(s)
-            return dup
-
-    dedup_eff = cfg.get("dedup") if dedup is None else dedup
-    if kind == "message" and dedup_eff and not mid:
-        row = s.conn.execute(
-            "SELECT features_json FROM episode WHERE kind='message' "
-            "AND json_extract(features_json,'$.role') = ? "
-            "ORDER BY tau DESC LIMIT 1", (role,)).fetchone()
-        if row is not None:
-            last = json.loads(row["features_json"]).get("body_text")
-            if last == text:
-                close_engine(s)
-                return {"duplicate": True, "skipped": True, "tau": None}
-
-    subj = subject or text[:80]
-    body = text
-    vision_used = False
-    vision_error = ""
-    table_sig: dict = {}
-    if kind == "message":
-        from ..vision import detect_table, maybe_restructure, DEFAULT_VISION_URL
-        tbl, table_sig = detect_table(text)
-        features_table = dict(table_sig)
-        if tbl:
-            vurl = (cfg.get("embed") or {}).get("vision_url", DEFAULT_VISION_URL)
-            try:
-                body, vision_used = maybe_restructure(text, vurl)
-            except Exception as ex:  # noqa: BLE001 (vision down: keep raw, FTS still works)
-                vision_error = str(ex)[:200]
-    features = {"subject_norm": subj, "body_text": body,
-                "arousal": arousal, "role": role}
-    # Telemetry: always store table signals so detection can be reviewed
-    # and the threshold refined from real mail (see sam email analysis).
-    if table_sig:
-        features["table_sig"] = table_sig
-    if vision_used:
-        features["vision_restructured"] = True
-        features["body_raw"] = text
-    if vision_error:
-        features["vision_error"] = vision_error
-    if sender:
-        features["sender"] = str(sender)
-    if date:
-        features["date"] = str(date)
-    if mid:
-        features["message_id"] = mid
-    if attachment_names:
-        features["attachments"] = list(attachment_names)
-    verdict = {"tag": "clean", "reasons": []}
-    if threat and kind == "message" and sender:
-        hist = s.conn.execute(
-            "SELECT COUNT(*) c FROM episode WHERE kind='message' "
-            "AND json_extract(features_json,'$.sender') = ?",
-            (str(sender),)).fetchone()
-        from ..threat import score_threat, spec_from_config
-        bcfg = (cfg.get("brains") or {}).get(name) or {}
-        spec = spec_from_config(bcfg)
-        if spec.get("disabled"):
-            verdict = {"tag": "clean", "reasons": [], "scores": {}}
-        else:
-            verdict = score_threat(sender, subj, body,
-                                   (hist["c"] if hist else 0), spec=spec)
-        features["threat_tag"] = verdict["tag"]
-        features["threat_reasons"] = verdict["reasons"]
-    r = e.new_event(Event(stream=f"positronic:{name}", kind=kind,
-                          persons=["p_kairos"], wall=datetime.now(timezone.utc),
-                          features=features))
-    out = {"tau": r.tau, "encoded": bool(r.verdict.encoded), "episode_id": str(r.episode_id)}
-    out["vision_used"] = vision_used
-    if vision_error:
-        out["vision_error"] = vision_error
-    emb = getattr(e, "_embedder", None)
-    out["embedded"] = bool(emb)
-    if not emb:
-        out["embed_reason"] = "no embedder bound (init --embed local + local_url)"
-    # Release our write connection BEFORE the auto hooks below: they open the
-    # same brain again (consolidate -> ingest, prune -> engine), and two open
-    # writers on one file is how this verb used to hand "database is locked"
-    # to whatever ran next in the same process.
-    close_engine(s)
     if kind == "message":
         _advance_counters(dir, name)
     if verdict["tag"] != "clean" or verdict["reasons"]:

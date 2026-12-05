@@ -27,7 +27,7 @@ import logging
 from pathlib import Path
 
 from .brains import adopt_brain, init_brain
-from .config import ENGRAM_TAG, load_config, save_config
+from .config import ENGRAM_TAG, brain_dir, load_config, save_config, validate_brain_name
 
 log = logging.getLogger(__name__)
 
@@ -65,10 +65,9 @@ def _config_path(project_dir) -> Path:
 
 def _existing_names(project_dir, answers: list) -> list:
     """Names whose brain dir + memory.db already exist on disk."""
-    brains_dir = Path(project_dir) / ".positronic" / "brains"
     found = []
     for a in answers:
-        db = brains_dir / a["name"] / "memory.db"
+        db = brain_dir(project_dir, a["name"]) / "memory.db"
         if db.exists():
             found.append(a["name"])
     return found
@@ -114,11 +113,12 @@ def init_run(dir, *, brains=None, force=False, live=None,
             init_brain(dir, a["name"], a["profile"], a["embed"])
         import sqlite3 as _sql
         try:
-            _c = _sql.connect(str(Path(dir) / ".positronic" / "brains"
-                                  / a["name"] / "memory.db"))
-            _u = _c.execute(
-                "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
-            _c.close()
+            _c = _sql.connect(str(brain_dir(dir, a["name"]) / "memory.db"))
+            try:
+                _u = _c.execute(
+                    "SELECT v FROM meta WHERE k='brain_uuid'").fetchone()
+            finally:
+                _c.close()
         except Exception:  # noqa: BLE001 (init_brain already wrote it)
             _u = None
         new_brains[a["name"]] = {"profile": a["profile"], "embed": a["embed"],
@@ -137,8 +137,14 @@ def init_run(dir, *, brains=None, force=False, live=None,
         "prune_every": auto_prune if auto_prune is not None
                         else prev_auto.get("prune_every", 0),
     }
+    merged_brains = dict(existing_cfg.get("brains") or {})
+    for bname, bentry in new_brains.items():
+        prev_entry = dict(merged_brains.get(bname) or {})
+        prev_entry.update(bentry)
+        merged_brains[bname] = prev_entry
     merged = {
-        "brains": {**(existing_cfg.get("brains") or {}), **new_brains},
+        **existing_cfg,
+        "brains": merged_brains,
         "live": live_val,
         # No invented address: an embed section exists only when somebody
         # actually set a URL. Offline init stays valid.

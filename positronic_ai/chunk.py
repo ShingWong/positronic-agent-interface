@@ -52,10 +52,13 @@ def chunk_markdown(md: str, subject: str = "", max_chars: int = 7000,
         sents = _sentences(para)
         units.extend(sents if sents else [para])
     chunks, cur = [], ""
+    tail_cap = max(1, max_chars // 4)
     for u in units:
         if cur and len(cur) + 2 + len(u) > max_chars:
             chunks.append(cur)
             tail = " ".join(_sentences(cur)[-overlap_sents:]) if overlap_sents else ""
+            if len(tail) > tail_cap:
+                tail = tail[-tail_cap:].lstrip()
             cur = (tail + " " + u).strip() if tail else u
         else:
             cur = (cur + "  " + u).strip() if cur else u

@@ -92,6 +92,7 @@ export class LocalBrain {
 
   /** Open the brain. Call once. Default engine: sqlite-wasm (OPFS if available). */
   async open(name = "positronic", wasmUrl?: string): Promise<string> {
+    if (this.db) this.close();
     const { db, backend } = await this.engine.open(name, {
       wasmUrl,
       load: (u) => this.loadWasm(u),
@@ -200,10 +201,16 @@ export class LocalBrain {
 
   recall(queryText: string, k = 10): { results: RecallHit[] } {
     if (!this.db) throw new Error("brain not open");
-    const q = queryText.replace(/["*]/g, " ").trim();
-    if (!q) return { results: [] };
+    const terms = (queryText || "")
+      .replace(/[^\p{L}\p{N}_]+/gu, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!terms.length) return { results: [] };
+    const q = terms.map((t) => `"${t}"`).join(" ");
+    const limit = Math.max(1, Math.floor(Number(k) || 10));
     return {
-      results: this.engine.dialect.recall(this.db, q, k).map((r, i) => ({
+      results: this.engine.dialect.recall(this.db, q, limit).map((r, i) => ({
         episode_id: r.id,
         subject: r.subject,
         snippet: r.body.slice(0, 200),

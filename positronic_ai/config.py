@@ -25,7 +25,32 @@
 """Config for .positronic/config.json — full key set, zod-equivalent validation."""
 import json
 import os
+import re
+import tempfile
 from pathlib import Path
+
+_BRAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_brain_name(name) -> str:
+    """Ensure a brain name is a single safe directory slug (no traversal)."""
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"invalid brain name: {name!r}")
+    if ".." in name or "/" in name or "\\" in name or not _BRAIN_NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"invalid brain name {name!r}: must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}} "
+            "with no path separators or '..'")
+    return name
+
+
+def brain_dir(project_dir, name: str) -> Path:
+    """Resolve .positronic/brains/<name> and assert containment inside brains root."""
+    safe = validate_brain_name(name)
+    root = (Path(project_dir) / ".positronic" / "brains").resolve()
+    target = (root / safe).resolve()
+    if not target.is_relative_to(root) or target == root:
+        raise ValueError(f"invalid brain name {name!r}: escapes brains directory")
+    return Path(project_dir) / ".positronic" / "brains" / safe
 
 BGE_ENV = "POSITRONIC_BGE_URL"
 EXAMPLE_LOCAL_URL = "http://localhost:8090"
@@ -33,14 +58,15 @@ EXAMPLE_LOCAL_URL = "http://localhost:8090"
 ALLOWED_PROFILES = {"balanced", "archival", "long_term", "short_term"}
 ALLOWED_EMBEDS = {"lexical", "local", "remote"}
 ENGRAM_TAG = "v0.3.1"
-CONFIG_KEYS = {"profile", "embed", "threshold", "live",
-               "local_url", "remote_url", "remote_key", "engram_tag",
+CONFIG_KEYS = {"profile", "embed", "embed_model", "threshold", "live",
+               "local_url", "eg2_url", "remote_url", "remote_key", "engram_tag",
                "vision_url",
                "consolidate_every", "prune_every", "dedup",
                "since_consolidate", "since_prune", "capture_user"}
 # The file path is embed.local_url, so accept the natural dotted spelling as
 # well as the short CLI spelling. Both land on the same key.
 _EMBED_ALIASES = {"embed.local_url": "local_url",
+                  "embed.eg2_url": "eg2_url",
                   "embed.vision_url": "vision_url",
                   "embed.remote_url": "remote_url",
                   "embed.remote_key": "remote_key"}
@@ -94,6 +120,7 @@ def _validate(cfg: dict) -> None:
     from memeng.engine import MemoryEngine
     engine_knobs = set(MemoryEngine.default_config())
     for name, b in cfg.get("brains", {}).items():
+        validate_brain_name(name)
         prof = b.get("profile")
         if prof and prof not in ALLOWED_PROFILES:
             raise ValueError(f"unknown retention profile: {prof}")
@@ -143,7 +170,19 @@ def save_config(project_dir, cfg: dict) -> None:
     _merge_defaults(cfg)
     p = _config_path(project_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg, indent=2))
+    payload = json.dumps(cfg, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 def get_brains(project_dir) -> dict:
     return load_config(project_dir).get("brains", {})
@@ -157,17 +196,22 @@ def set_key(project_dir, key: str, value, *, brain: str | None = None) -> dict:
     key = _EMBED_ALIASES.get(key, key)
     cfg = load_config(project_dir)
     before = json.loads(json.dumps(cfg))
-    if key in ("profile", "embed", "threshold", "engine", "threat"):
+    if key in ("profile", "embed", "embed_model", "threshold", "engine", "threat"):
         if not brain:
             raise ValueError(
                 "brain required for per-brain key: "
-                "profile|embed|threshold|engine|threat")
+                "profile|embed|embed_model|threshold|engine|threat")
         if brain not in cfg["brains"]:
             raise ValueError(f"unknown brain {brain}")
         if key == "profile" and value not in ALLOWED_PROFILES:
             raise ValueError(f"unknown profile {value}")
         if key == "embed" and value not in ALLOWED_EMBEDS:
             raise ValueError(f"unknown embed choice {value}")
+        if key == "embed_model":
+            from .embed import EMBED_MODELS, known_models
+            if value not in EMBED_MODELS:
+                raise ValueError(
+                    f"unknown embed_model {value!r}; known: {known_models()}")
         if key == "threshold":
             value = float(value)
         if key == "engine":
@@ -175,7 +219,9 @@ def set_key(project_dir, key: str, value, *, brain: str | None = None) -> dict:
             patch = value or {}
             if not isinstance(patch, dict):
                 raise ValueError("engine must be an object of knob -> value")
-            cfg["brains"][brain].setdefault("engine", {}).update(patch)
+            merged = dict(cfg["brains"][brain].get("engine") or {})
+            merged.update(patch)
+            value = merged
         if key == "threat":
             cfg["brains"][brain]["threat"] = value
             value = cfg["brains"][brain]["threat"]
@@ -184,6 +230,8 @@ def set_key(project_dir, key: str, value, *, brain: str | None = None) -> dict:
         cfg["live"] = bool(value)
     elif key == "local_url":
         cfg.setdefault("embed", {})["local_url"] = value
+    elif key == "eg2_url":
+        cfg.setdefault("embed", {})["eg2_url"] = value
     elif key == "vision_url":
         cfg.setdefault("embed", {})["vision_url"] = value
     elif key == "remote_url":

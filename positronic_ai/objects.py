@@ -49,7 +49,7 @@ _CONSOLIDATION_SQL = ("SELECT COALESCE(e.subject_norm, "
                       "AS subject_norm FROM object_sighting os "
                       "JOIN episode e ON os.episode_id=e.id "
                       "WHERE os.object_id = ? AND e.kind='consolidation' "
-                      "ORDER BY e.tau ASC LIMIT 1")
+                      "ORDER BY e.tau DESC LIMIT 1")
 def _bounds(name: str):
     """Token-boundary matcher shared by resolve and candidates.
 

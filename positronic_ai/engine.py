@@ -30,20 +30,24 @@ from memeng.store import SQLiteStore
 
 import json
 
-from .config import embedding_url, load_config
+from .config import brain_dir, embedding_url, load_config
 
 
 def open_engine(project_dir, brain: str) -> tuple[SQLiteStore, MemoryEngine]:
-    db = pathlib.Path(project_dir) / ".positronic" / "brains" / brain / "memory.db"
+    db = brain_dir(project_dir, brain) / "memory.db"
     if not db.exists():
         raise FileNotFoundError(f"no such brain db: {db}")
     s = SQLiteStore(str(db))
-    cfg = load_config(project_dir)
-    bcfg = (cfg.get("brains", {}) or {}).get(brain, {}) or {}
-    engine_cfg = brain_engine_config(bcfg)
-    e = MemoryEngine(s, engine_cfg or None)
-    if bcfg.get("embed") == "local":
-        e.bind_embedder(embedder_for(brain, bcfg, cfg, s))
+    try:
+        cfg = load_config(project_dir)
+        bcfg = (cfg.get("brains", {}) or {}).get(brain, {}) or {}
+        engine_cfg = brain_engine_config(bcfg)
+        e = MemoryEngine(s, engine_cfg or None)
+        if bcfg.get("embed") == "local":
+            e.bind_embedder(embedder_for(brain, bcfg, cfg, s))
+    except Exception:
+        s.conn.close()
+        raise
     return s, e
 
 

@@ -60,8 +60,6 @@ sudo apt install llama.cpp
 git clone https://github.com/ggml-org/llama.cpp && cmake -B build -DGGML_HIP=ON && cmake --build build -j
 # verify
 llama-server --version
-# or shim used on this box:
-~/dls/.tmp/beellama-check/build-hip/bin/llama-server --version
 ```
 
 See `llama.config:4` pattern: `LLAMA_BIN` + `GGML_CUDA_DISABLE_GRAPHS=1`.
@@ -89,7 +87,7 @@ systemctl status bge-embed --no-pager | head -n 20
 Proven unit (2026-08-28, 262MB, pooling `cls` not `mean`, `Restart=always`):
 
 ```
-ExecStart=~/dls/.tmp/beellama-check/build-hip/bin/llama-server \
+ExecStart=/usr/local/bin/llama-server \
   -m /usr/local/devel/models/embedding/bge-m3-Q8_0.gguf \
   --embedding --pooling cls --host 127.0.0.1 --port 8090 -c 8192
 Restart=always

@@ -255,7 +255,7 @@ export function createPositronicHandlers(
   return {
     recall_brain: async (params) => {
       const query = String(params.query || "");
-      const k = Math.min(Number(params.k) || 12, 200);
+      const k = Math.max(1, Math.min(Number(params.k) || 12, 200));
       const threat = params.threat ? String(params.threat) : null;
       const exhaustive = !!params.exhaustive;
       const eps = await deps.recall(query, k, exhaustive, threat);
@@ -265,7 +265,8 @@ export function createPositronicHandlers(
     },
     query_brain_sql: async (params) => {
       const sql = String(params.sql || "");
-      if (!/^\s*select\b/i.test(sql) || /;.*\S/.test(sql.replace(/;\s*$/, ""))) {
+      const stripped = sql.replace(/;\s*$/, "");
+      if (!/^\s*select\b/i.test(stripped) || /;[\s\S]*\S/.test(stripped)) {
         return "Only single read-only SELECT statements allowed.";
       }
       const rows = await deps.querySql(sql);
