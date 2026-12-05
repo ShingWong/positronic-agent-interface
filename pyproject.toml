@@ -14,11 +14,11 @@ dependencies = [
   # arousal=0.0 without classifier, honor_persons commit/prior, cosine
   # FlatVectorIndex, stream-scoped activate, real_mail history purge). Re-point
   # at a tag once the engine cuts one that contains it.
-  "memeng @ git+https://github.com/ShingWong/positronic-engram.git@7f36f92d24cea792a389ea55e9f0580fd29ad7e8#subdirectory=engine",
+  "memeng @ git+https://github.com/ShingWong/positronic-engram.git@1d674448c81b4fa65d5f8bd7f107e2fbade64295#subdirectory=engine",
   # Pinned to the commit that adds logschema.classify (public record->class
   # API). Bump deliberately: floating on master would move the classifier
   # under the ingester without review.
-  "positronic-logschema @ git+https://github.com/ShingWong/positronic-logschema.git@044b13367099f03d0bd920becea1eac0458fc12f",
+  "positronic-logschema @ git+https://github.com/ShingWong/positronic-logschema.git@63dd823401771538942da47557092813d516d1c2",
 ]
 
 [project.optional-dependencies]
