@@ -139,3 +139,22 @@ def test_cli_double_dash_stops_option_parsing():
 def test_update_rejects_traversal_job_id():
     with pytest.raises(ValueError):
         op_update.get_log_path("../../etc/passwd")
+
+
+def test_server_cors_allows_thunderbird_and_localhost_ports():
+    import re
+    try:
+        from positronic_ai.server import app as srv
+    except ImportError:
+        pytest.skip("fastapi not installed")
+    pat = re.compile(srv._CORS_DEFAULT_REGEX)
+    assert pat.match("moz-extension://6ed24305-df0a-44ee-a2c2-e7349fee270b")
+    assert pat.match("chrome-extension://abcdefghijklmnop")
+    assert pat.match("http://127.0.0.1:2114")
+    assert pat.match("http://localhost:8080")
+    assert not pat.match("https://evil.example")
+    assert not pat.match("http://127.0.0.1.evil.example")
+    req = srv.AttachRequest(
+        messageId="<abc@example.com>", filename="a.pdf", content_b64="YQ=="
+    )
+    assert (req.message_id or req.messageId) == "<abc@example.com>"

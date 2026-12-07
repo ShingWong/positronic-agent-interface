@@ -26,7 +26,7 @@
 Exposes PAI verbs as REST endpoints. No new logic — pure transport.
 Config via env vars:
   POSITRONIC_PROJECT_DIR — project dir (default: CWD)
-  POSITRONIC_SERVER_HOST — bind host (default: 0.0.0.0)
+  POSITRONIC_SERVER_HOST — bind host (default: 127.0.0.1)
   POSITRONIC_SERVER_PORT — bind port (default: 8080)
 """
 import logging
@@ -152,6 +152,7 @@ class TagRequest(BaseModel):
 class AttachRequest(BaseModel):
     brain: str | None = None
     message_id: str = ""
+    messageId: str = ""
     filename: str = ""
     content_b64: str = ""
 
@@ -193,11 +194,16 @@ app = FastAPI(title="Positronic AI Server",
               version="0.1.0")
 
 _CORS_RAW = os.environ.get("POSITRONIC_CORS_ORIGINS", "").strip()
-_CORS_ORIGINS = ([o.strip() for o in _CORS_RAW.split(",") if o.strip()]
-                 if _CORS_RAW else ["http://localhost", "http://127.0.0.1"])
-app.add_middleware(CORSMiddleware,
-    allow_origins=_CORS_ORIGINS,
-    allow_credentials="*" not in _CORS_ORIGINS,
+_CORS_ORIGINS = [o.strip() for o in _CORS_RAW.split(",") if o.strip()]
+_CORS_DEFAULT_REGEX = (
+    r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|"
+    r"(moz|chrome)-extension://[a-zA-Z0-9-]+)$"
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_CORS_ORIGINS if _CORS_ORIGINS else [],
+    allow_origin_regex=None if _CORS_ORIGINS else _CORS_DEFAULT_REGEX,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -330,7 +336,8 @@ def attach_text(req: AttachRequest):
     if (refused := isolation_guard()) is not None:
         return refused
     brain = resolve_brain(req.brain)
-    return _run(PROJECT_DIR, brain=brain, message_id=req.message_id,
+    return _run(PROJECT_DIR, brain=brain,
+                message_id=req.message_id or req.messageId,
                 filename=req.filename, content_b64=req.content_b64)
 
 
