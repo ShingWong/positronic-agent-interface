@@ -170,12 +170,27 @@ def save_config(project_dir, cfg: dict) -> None:
     _merge_defaults(cfg)
     p = _config_path(project_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
+    prev_stat = None
+    try:
+        prev_stat = p.stat()
+    except OSError:
+        prev_stat = None
     payload = json.dumps(cfg, indent=2)
     fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(p.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
             fh.flush()
+        if prev_stat is not None:
+            try:
+                os.chmod(tmp_name, prev_stat.st_mode & 0o777)
+            except OSError:
+                pass
+            if hasattr(os, "chown"):
+                try:
+                    os.chown(tmp_name, prev_stat.st_uid, prev_stat.st_gid)
+                except OSError:
+                    pass
         os.replace(tmp_name, p)
     except Exception:
         try:
