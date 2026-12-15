@@ -144,6 +144,7 @@ def test_init_sets_auto_flags():
 def test_ingest_role_tagged():
     with tempfile.TemporaryDirectory() as d:
         _seed(d)
+        set_key(d, "capture_user", True)
         ingest(d, "a user question", role="user")
         ingest(d, "an assistant answer", role="assistant")
         rows = query(d, sql="SELECT json_extract(features_json,'$.role') r FROM episode WHERE kind='message' ORDER BY tau")
@@ -154,6 +155,7 @@ def test_ingest_role_tagged():
 def test_dedup_scoped_by_role():
     with tempfile.TemporaryDirectory() as d:
         _seed(d)
+        set_key(d, "capture_user", True)
         set_key(d, "dedup", True)
         ingest(d, "same text", role="user")
         ingest(d, "same text", role="assistant")
@@ -173,3 +175,37 @@ def test_set_capture_user():
     with tempfile.TemporaryDirectory() as d:
         set_key(d, "capture_user", True)
         assert load_config(d)["capture_user"] is True
+
+
+def test_capture_user_false_gates_user_role_ingest():
+    """Default config refuses user-role content: no write, no counter move."""
+    with tempfile.TemporaryDirectory() as d:
+        _seed(d)
+        out = ingest(d, "private user prompt", role="user",
+                     message_id="<user-1@example.com>")
+        assert out == {"encoded": False, "skipped": True,
+                       "reason": "capture_user=false"}
+        rows = query(d, sql="SELECT COUNT(*) c FROM episode WHERE kind='message'")
+        assert rows["results"][0]["c"] == 0
+        assert load_config(d)["counters"] == {
+            "since_consolidate": 0, "since_prune": 0}
+        # Assistant content remains capturable while user capture is off.
+        ok = ingest(d, "assistant reply", role="assistant")
+        assert ok["encoded"] is True
+        rows = query(d, sql="SELECT COUNT(*) c FROM episode WHERE kind='message'")
+        assert rows["results"][0]["c"] == 1
+        # A blocked user-role message must not poison the message-id gate.
+        set_key(d, "capture_user", True)
+        allowed = ingest(d, "private user prompt", role="user",
+                         message_id="<user-1@example.com>")
+        assert allowed["encoded"] is True
+
+
+def test_capture_user_true_allows_user_role():
+    with tempfile.TemporaryDirectory() as d:
+        _seed(d)
+        set_key(d, "capture_user", True)
+        out = ingest(d, "user content", role="user")
+        assert out["encoded"] is True
+        rows = query(d, sql="SELECT COUNT(*) c FROM episode WHERE kind='message'")
+        assert rows["results"][0]["c"] == 1

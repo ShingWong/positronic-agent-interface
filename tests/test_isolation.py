@@ -27,6 +27,7 @@
 # the failure mode, and "no crash" style assertions would pass with the leak
 # still present, so each test pins an observable cross-brain fact.
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,9 +36,25 @@ from positronic_ai.brains import init_brain
 from positronic_ai.engine import open_engine
 from positronic_ai.ops import ask as ask_op
 from positronic_ai.server import app as srv
+from positronic_ai.server.auth import encode_jwt
 
 MAIL = "postronic"
 OTHER = "henry"
+TEST_SECRET = "unit-test-jwt-secret-0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def _jwt_secret(monkeypatch):
+    monkeypatch.setenv("POSITRONIC_JWT_SECRET", TEST_SECRET)
+
+
+def _headers(**extra):
+    claims = {"sub": "test-user", "exp": int(time.time()) + 3600, **extra}
+    return {"Authorization": f"Bearer {encode_jwt(claims, TEST_SECRET)}"}
+
+
+def _client():
+    return TestClient(srv.app, headers=_headers())
 
 
 def _seed_object(project_dir: str, brain: str, name: str, marker: str) -> None:
@@ -90,7 +107,7 @@ def two_brains(tmp_path, monkeypatch):
 # --- the pin: /ask must not reach the second brain ------------------------
 
 def test_ask_pinned_never_returns_the_other_brain(two_brains):
-    client = TestClient(srv.app)
+    client = _client()
     r = client.post("/ask", json={"object_name": "shared-object"})
     assert r.status_code == 200
     out = r.json()
@@ -102,7 +119,7 @@ def test_ask_pinned_never_returns_the_other_brain(two_brains):
 
 
 def test_ask_pinned_ignores_a_client_supplied_brain(two_brains):
-    client = TestClient(srv.app)
+    client = _client()
     r = client.post("/ask", json={"object_name": "shared-object",
                                   "brains": [OTHER]})
     assert "from-other-brain" not in r.text
@@ -141,7 +158,7 @@ def test_misconfigured_pin_refuses_rather_than_fanning_out(two_brains,
     monkeypatch.setattr(srv, "MAIL_BRAIN_RAW", raw, raising=False)
     monkeypatch.setattr(srv, "MAIL_BRAIN_MISCONFIGURED", bool(raw),
                         raising=False)
-    client = TestClient(srv.app)
+    client = _client()
     r = client.post("/ask", json={"object_name": "shared-object"})
     assert r.status_code == 200
     out = r.json()
@@ -164,7 +181,7 @@ def test_every_read_endpoint_refuses_a_misconfigured_pin(two_brains, monkeypatch
                                                         path, payload):
     monkeypatch.setattr(srv, "MAIL_BRAIN", None, raising=False)
     monkeypatch.setattr(srv, "MAIL_BRAIN_MISCONFIGURED", True, raising=False)
-    r = TestClient(srv.app).post(path, json=payload)
+    r = _client().post(path, json=payload)
     assert r.status_code == 200
     assert r.json().get("error") == "mail brain misconfigured", path
 
@@ -174,5 +191,5 @@ def test_disclosure_endpoints_refuse_a_misconfigured_pin(two_brains, monkeypatch
                                                         method, path):
     monkeypatch.setattr(srv, "MAIL_BRAIN", None, raising=False)
     monkeypatch.setattr(srv, "MAIL_BRAIN_MISCONFIGURED", True, raising=False)
-    r = getattr(TestClient(srv.app), method)(path)
+    r = getattr(_client(), method)(path)
     assert r.json().get("error") == "mail brain misconfigured", path

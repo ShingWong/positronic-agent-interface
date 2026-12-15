@@ -113,7 +113,11 @@ in `features_json` when truthy (mail metadata). `role` tags `user`/`assistant`
 
 **Returns**: `{tau, encoded, episode_id, embedded, embed_reason?}` (or
 `{duplicate, skipped, tau, episode_id?, by?}` — `by: "message_id"` when the
-hard message-id gate fired).
+hard message-id gate fired; or `{encoded: false, skipped: true, reason:
+"capture_user=false"}` when user-role content is refused). `capture_user`
+defaults to `false`; when off, `role="user"` ingest is skipped before any
+write or counter change. `live=false` returns `{encoded: false, reason:
+"live=false"}`.
 
 ## `recall(dir, text, *, k=8, brains=None) -> dict`
 
@@ -176,8 +180,25 @@ Shared by `recall` and `ask`; the polytemporal contract lives here.
 matching `ops.<verb>.run`.
 
 Env: `POSITRONIC_PROJECT_DIR` (default CWD), `POSITRONIC_SERVER_HOST`
-(default `0.0.0.0`), `POSITRONIC_SERVER_PORT` (default `8080`),
-`POSITRONIC_MAIL_BRAIN` (pins the instance to one brain — see isolation).
+(default `127.0.0.1` loopback), `POSITRONIC_SERVER_PORT` (default `8080`),
+`POSITRONIC_MAIL_BRAIN` (pins the instance to one brain — see isolation),
+`POSITRONIC_JWT_SECRET` (HS256 shared secret, >=32 bytes; required),
+`POSITRONIC_JWT_ISSUER` / `POSITRONIC_JWT_AUDIENCE` (optional claim checks),
+`POSITRONIC_CORS_ORIGINS` (comma-separated explicit origin allowlist).
+
+**Authentication:** every route except `GET /health` requires
+`Authorization: Bearer <jwt>` (HS256, signed with `POSITRONIC_JWT_SECRET`).
+The JWT must carry a non-empty `sub` and an unexpired numeric `exp`; valid
+`nbf`/`iat`, optional issuer/audience, and an optional `brains` string array
+are checked. Missing or invalid tokens return HTTP 401; an unset or short
+secret fails closed with HTTP 503 `auth-unavailable`. When a token carries a
+`brains` list, every route is restricted to those brains (single-brain routes
+require an allowed brain; `recall`/`ask` default to only the allowed brains;
+metadata endpoints disclose only allowed brains; anything else returns 403).
+**CORS:** `allow_credentials` is always false. A wildcard (`*`) or malformed
+origin in `POSITRONIC_CORS_ORIGINS` is rejected; with no explicit list the
+server allows only localhost/127.0.0.1 origins and browser-extension origins,
+and only `GET`/`POST`/`OPTIONS` with `Authorization`/`Content-Type`.
 
 **Brain isolation:** when `POSITRONIC_MAIL_BRAIN` is set, the instance
 serves exactly that brain. Client-supplied brain names are ignored on
@@ -188,8 +209,8 @@ only outside the pinned server, with explicit approval.
 
 | Route | Body | Verb |
 |-------|------|------|
-| `GET /health` | — | liveness + project dir |
-| `GET /info` | — | `info` |
+| `GET /health` | — | public liveness + project dir |
+| `GET /info` | — | `info` (bearer JWT) |
 | `GET /stats` | — | `stats` |
 | `POST /ingest` | `IngestMailRequest` | `ingest` (per-user `brain`, auto-provisioned) |
 | `POST /recall` | `{text, k, brains?, ...}` | `recall` |

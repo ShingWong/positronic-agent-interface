@@ -3,8 +3,8 @@
 # Status vocabulary: proposed | specified | implemented | tested | hardened | frozen
 # `hardened` appears nowhere: no claim has a full green CI evidence set.
 spec: peep-pai-core
-version: 0.1.0
-date: 2026-11-30
+version: 0.1.2
+date: 2026-12-15
 owner: PEEP owner-agent
 license: AGPL-3.0-or-later OR LicenseRef-Commercial
 brain: positronic-agent-interface
@@ -44,6 +44,13 @@ evidence_runs:
   not_run:
     - "FastAPI-dependent tests (fastapi absent here; they run in CI)"
   ci_note: "ci.yml runs pytest only; pai-core is locally green but not CI-backed"
+  wo_2_6:
+    date: 2026-12-15
+    python:
+      - command: "POSITRONIC_BGE_URL=off python3 -m pytest -q"
+        result: "304 passed, 4 skipped"
+      - command: "ruff check positronic_ai/ tests/"
+        result: "clean"
 
 invariants:
   - id: PEEP-001
@@ -298,19 +305,21 @@ invariants:
     title: Authentication and authorization before access
     statement: >
       No read or write may occur before the caller is authenticated and
-      authorized for the requested brain. An unauthenticated caller must not
-      list, read, write, tag, or delete a brain. This is NOT implemented:
-      there is no auth dependency, middleware, key check, session, or tenant
-      identity. CORS is wildcard with credentials.
+      authorized for the requested brain. Every route except GET /health
+      requires a Bearer HS256 JWT signed with POSITRONIC_JWT_SECRET (>=32
+      bytes) with an unexpired exp and non-empty sub. An optional brains claim
+      restricts every route to those brains. The default bind is 127.0.0.1 and
+      CORS is an explicit allowlist (wildcards rejected) with
+      allow_credentials=false.
     type: security
     enforcement:
-      - NONE
+      - positronic_ai/server/auth.py (decode_jwt, claim_brains)
+      - positronic_ai/server/app.py (require_auth dependency, _check_brain_allowed, _scoped_brains, _parse_cors_origins, SERVER_HOST default)
     evidence:
-      - positronic_ai/server/app.py (whole file)
-      - positronic_ai/server/app.py:195-200 (CORS)
-    status: specified
-    enforced: false
-    failure: unauthenticated full read/write on the bound interface
+      - tests/test_server_auth.py
+    status: tested
+    enforced: true
+    failure: 401 unauthorized / 403 forbidden / 503 auth-unavailable; no data
 
   - id: PEEP-017
     title: Fail-closed brain isolation pin
@@ -474,18 +483,19 @@ invariants:
   - id: PEEP-026
     title: User-role capture gate
     statement: >
-      capture_user=false (the documented default) must prevent user-role
-      messages from being stored. NOT ENFORCED: ops.ingest.run stores any role
-      and never reads capture_user; the flag is only validated and persisted.
+      capture_user=false (the documented default) prevents user-role messages
+      from being stored. ops.ingest.run refuses role="user" before opening the
+      engine, writing, advancing counters, or recording a message-id, and
+      returns {encoded: false, skipped: true, reason: "capture_user=false"}.
     type: privacy
     enforcement:
-      - NONE in the ingest path
+      - positronic_ai/ops/ingest.py (capture_user gate before engine open)
     evidence:
-      - positronic_ai/config.py:36,109-111 (validation only)
-      - positronic_ai/ops/ingest.py (no capture_user read)
-    status: specified
-    enforced: false
-    failure: user-role content is stored despite capture_user=false
+      - tests/test_auto.py::test_capture_user_false_gates_user_role_ingest
+      - tests/test_auto.py::test_capture_user_true_allows_user_role
+    status: tested
+    enforced: true
+    failure: user-role content is skipped with reason capture_user=false
 
   - id: PAI-001
     title: Pure ingest planner
@@ -661,11 +671,6 @@ open_items:
     owner: pai-core owner
     due: before host GA
     severity: medium
-  - id: OPEN-PEEP-005
-    question: Design authn/authz (API key vs session vs proxy identity), per-tenant brain scoping, deny-by-default.
-    owner: security
-    due: blocking any network deploy
-    severity: critical
   - id: OPEN-PEEP-006
     question: Produce third-party notices/SBOM and confirm AGPL compatibility for commercial distribution.
     owner: licensing
@@ -675,11 +680,6 @@ open_items:
     question: Should archived=true require COMPLIANCE rather than any unexpired mode? GOVERNANCE passes _lock_proof today.
     owner: archive owner
     due: before compliance claims
-    severity: high
-  - id: OPEN-PEEP-008
-    question: capture_user is documented as a privacy gate but never read. Fix the read path or correct the docs.
-    owner: ingest owner
-    due: next patch
     severity: high
   - id: OPEN-PEEP-009
     question: Add a data-shape parity suite for ingest/duplicate/recall (D1-D3) against golden fixtures.

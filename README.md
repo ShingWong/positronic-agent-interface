@@ -140,8 +140,8 @@ JSON-serializable dicts. Full signature + return contract: `api-spec.md`; design
 `DESIGN.md`.
 
 Browser/mail clients can talk REST instead of CLI: `python -m positronic_ai.server`
-(FastAPI wrapper over the same verbs, default `:8080`) — see the HTTP server
-section in `api-spec.md`.
+(FastAPI wrapper over the same verbs, default `127.0.0.1:8080`, bearer-JWT
+authenticated except `/health`) — see the HTTP server section in `api-spec.md`.
 
 ---
 

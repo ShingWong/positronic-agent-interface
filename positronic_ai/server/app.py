@@ -26,20 +26,27 @@
 Exposes PAI verbs as REST endpoints. No new logic — pure transport.
 Config via env vars:
   POSITRONIC_PROJECT_DIR — project dir (default: CWD)
-  POSITRONIC_SERVER_HOST — bind host (default: 127.0.0.1)
+  POSITRONIC_SERVER_HOST — bind host (default: 127.0.0.1, loopback only)
   POSITRONIC_SERVER_PORT — bind port (default: 8080)
+  POSITRONIC_JWT_SECRET — HS256 shared secret (>=32 bytes; required for auth)
+  POSITRONIC_JWT_ISSUER / POSITRONIC_JWT_AUDIENCE — optional claim checks
+  POSITRONIC_CORS_ORIGINS — comma-separated explicit origin allowlist
 """
 import logging
 import os
 import re
+from typing import Annotated
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from positronic_ai.server.auth import JwtError, claim_brains, decode_jwt
+
 PROJECT_DIR = os.environ.get("POSITRONIC_PROJECT_DIR", os.getcwd())
-SERVER_HOST = os.environ.get("POSITRONIC_SERVER_HOST", "127.0.0.1")
+SERVER_HOST = ((os.environ.get("POSITRONIC_SERVER_HOST") or "").strip()
+               or "127.0.0.1")
 SERVER_PORT = int(os.environ.get("POSITRONIC_SERVER_PORT", "8080"))
 
 log = logging.getLogger(__name__)
@@ -110,14 +117,106 @@ def isolation_refusal() -> dict:
             "object": None, "sightings": [], "found": False}
 
 
-def resolve_brain(req_brain) -> str | None:
-    """Pin to MAIL_BRAIN when set; else sanitize the client value."""
+JWT_SECRET_ENV = "POSITRONIC_JWT_SECRET"
+JWT_ISSUER_ENV = "POSITRONIC_JWT_ISSUER"
+JWT_AUDIENCE_ENV = "POSITRONIC_JWT_AUDIENCE"
+JWT_MIN_SECRET_BYTES = 32
+
+
+def _jwt_secret() -> str | None:
+    """Configured HS256 secret, or None when absent/too weak (fail closed)."""
+    raw = os.environ.get(JWT_SECRET_ENV, "")
+    if len(raw.encode("utf-8")) < JWT_MIN_SECRET_BYTES:
+        return None
+    return raw
+
+
+def _http_error(status_code: int, code: str, message: str,
+                headers: dict | None = None) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={"ok": False, "code": code, "error": message},
+        headers=headers,
+    )
+
+
+def require_auth(request: Request) -> dict:
+    """FastAPI dependency: verify a Bearer HS256 JWT on every protected route."""
+    header = request.headers.get("authorization") or ""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _http_error(401, "unauthorized", "missing bearer token",
+                          {"WWW-Authenticate": "Bearer"})
+    secret = _jwt_secret()
+    if secret is None:
+        raise _http_error(503, "auth-unavailable",
+                          "JWT authentication is not configured")
+    try:
+        claims = decode_jwt(
+            token.strip(), secret,
+            issuer=(os.environ.get(JWT_ISSUER_ENV) or None),
+            audience=(os.environ.get(JWT_AUDIENCE_ENV) or None),
+            require_subject=True,
+        )
+        allowed = claim_brains(claims, sanitize_brain)
+    except JwtError as exc:
+        log.warning("rejected request: %s", exc.code)
+        raise _http_error(401, "unauthorized",
+                          "invalid or expired token",
+                          {"WWW-Authenticate": "Bearer"}) from exc
+    return {"sub": claims["sub"], "claims": claims,
+            "allowed_brains": allowed}
+
+
+AuthDep = Annotated[dict, Depends(require_auth)]
+
+
+def _check_brain_allowed(auth: dict | None, brain: str | None) -> None:
+    """Enforce an optional token ``brains`` allowlist; fail closed otherwise."""
+    allowed = auth.get("allowed_brains") if auth else None
+    if allowed is not None and (not brain or brain not in allowed):
+        raise _http_error(403, "forbidden",
+                          "brain is not permitted by this token")
+
+
+def _scoped_brains(auth: dict | None, requested, *, require_named=False):
+    """Apply a token's optional brain allowlist to a multi-brain read."""
+    allowed = auth.get("allowed_brains") if auth else None
+    if allowed is None:
+        return requested
+    if requested is None:
+        if require_named:
+            raise _http_error(403, "forbidden",
+                              "brain is required for this token")
+        return sorted(allowed)
+    out = []
+    for raw in requested:
+        brain = sanitize_brain(raw)
+        if not brain or brain not in allowed:
+            raise _http_error(403, "forbidden",
+                              "brain is not permitted by this token")
+        out.append(brain)
+    return out
+
+
+def resolve_brain(req_brain, auth: dict | None = None) -> str | None:
+    """Pin to MAIL_BRAIN when set; else sanitize the client value.
+
+    Requests carrying a token ``brains`` allowlist may only address brains in
+    that set; an omitted brain is refused for restricted tokens.
+    """
     if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
         ensure_brain(MAIL_BRAIN)
         return MAIL_BRAIN
     brain = sanitize_brain(req_brain)
-    if brain:
-        ensure_brain(brain)
+    allowed = auth.get("allowed_brains") if auth else None
+    if brain is None:
+        if allowed is not None:
+            _check_brain_allowed(auth, None)
+        return None
+    _check_brain_allowed(auth, brain)
+    ensure_brain(brain)
     return brain
 
 
@@ -193,8 +292,40 @@ app = FastAPI(title="Positronic AI Server",
               description="PAI verbs as REST endpoints",
               version="0.1.0")
 
+def _parse_cors_origins(raw: str) -> list[str]:
+    """Parse an explicit origin allowlist; reject wildcards and malformed URLs.
+
+    Wildcard CORS is never honoured. Callers that leave the list empty get
+    the localhost/extension regex default below.
+    """
+    from urllib.parse import urlsplit
+
+    out: list[str] = []
+    for value in (raw or "").split(","):
+        origin = value.strip().rstrip("/")
+        if not origin:
+            continue
+        if origin == "*" or origin.lower() == "null":
+            log.warning("ignoring unsafe CORS origin %r", origin)
+            continue
+        parts = urlsplit(origin)
+        if parts.scheme in ("moz-extension", "chrome-extension"):
+            safe = bool(parts.netloc and re.fullmatch(
+                r"[A-Za-z0-9-]+", parts.netloc)) and not parts.path
+        else:
+            safe = (parts.scheme in ("http", "https") and bool(parts.netloc)
+                    and not (parts.username or parts.password or parts.path
+                             or parts.query or parts.fragment))
+        if not safe:
+            log.warning("ignoring invalid CORS origin %r", origin)
+            continue
+        if origin not in out:
+            out.append(origin)
+    return out
+
+
 _CORS_RAW = os.environ.get("POSITRONIC_CORS_ORIGINS", "").strip()
-_CORS_ORIGINS = [o.strip() for o in _CORS_RAW.split(",") if o.strip()]
+_CORS_ORIGINS = _parse_cors_origins(_CORS_RAW)
 _CORS_DEFAULT_REGEX = (
     r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|"
     r"(moz|chrome)-extension://[a-zA-Z0-9-]+)$"
@@ -204,8 +335,8 @@ app.add_middleware(
     allow_origins=_CORS_ORIGINS if _CORS_ORIGINS else [],
     allow_origin_regex=None if _CORS_ORIGINS else _CORS_DEFAULT_REGEX,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -215,11 +346,11 @@ def health():
 
 
 @app.post("/ingest")
-def ingest(req: IngestMailRequest):
+def ingest(req: IngestMailRequest, auth: AuthDep):
     from positronic_ai.ops.ingest import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    brain = resolve_brain(req.brain)
+    brain = resolve_brain(req.brain, auth)
     # Replays must not pay for extraction: this probe is a cheap indexed
     # lookup, while the extractors below can each run for minutes.
     if req.messageId:
@@ -305,8 +436,9 @@ def ingest(req: IngestMailRequest):
         out["attachments_extracted"] = attach_names
         out["attach_chars"] = len(attach_text)
     # S3 WORM archive: immutable copy of mail + raw attachments.
-    # Never fails the ingest; duplicates and live=false skip (nothing new).
-    if not out.get("duplicate") and out.get("reason") != "live=false":
+    # Never fails the ingest; duplicates and gated ingests skip (nothing new).
+    if not out.get("duplicate") and out.get("reason") not in (
+            "live=false", "capture_user=false"):
         try:
             from positronic_ai.archive import archive_mail
             out["archive"] = archive_mail(
@@ -321,32 +453,36 @@ def ingest(req: IngestMailRequest):
 
 
 @app.post("/tag")
-def tag(req: TagRequest):
+def tag(req: TagRequest, auth: AuthDep):
     from positronic_ai.ops.tag import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    brain = resolve_brain(req.brain)
+    brain = resolve_brain(req.brain, auth)
     return _run(PROJECT_DIR, brain=brain, episode_id=req.episode_id,
                 message_id=req.message_id, tag=req.tag)
 
 
 @app.post("/attach-text")
-def attach_text(req: AttachRequest):
+def attach_text(req: AttachRequest, auth: AuthDep):
     from positronic_ai.ops.attach import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    brain = resolve_brain(req.brain)
+    brain = resolve_brain(req.brain, auth)
     return _run(PROJECT_DIR, brain=brain,
                 message_id=req.message_id or req.messageId,
                 filename=req.filename, content_b64=req.content_b64)
 
 
 @app.post("/recall")
-def recall(req: RecallRequest):
+def recall(req: RecallRequest, auth: AuthDep):
     from positronic_ai.ops.recall import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    brains = [MAIL_BRAIN] if MAIL_BRAIN else req.brains
+    if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
+        brains = [MAIL_BRAIN]
+    else:
+        brains = _scoped_brains(auth, req.brains)
     return _run(PROJECT_DIR, req.text, k=max(1, int(req.k)), brains=brains,
                 consolidation=req.consolidation,
                 context_window=max(0, int(req.context_window)),
@@ -355,11 +491,12 @@ def recall(req: RecallRequest):
 
 
 @app.post("/query")
-def query(req: QueryRequest):
+def query(req: QueryRequest, auth: AuthDep):
     from positronic_ai.ops.query import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
     brain = MAIL_BRAIN or sanitize_brain(req.brain)
+    _check_brain_allowed(auth, brain)
     return _run(PROJECT_DIR, brain=brain, text=req.text, sql=req.sql,
                 cue=req.cue, objects=req.objects, anchors=req.anchors,
                 sightings=req.sightings, k=max(1, int(req.k)),
@@ -368,50 +505,69 @@ def query(req: QueryRequest):
 
 
 @app.post("/ask")
-def ask(req: AskRequest):
+def ask(req: AskRequest, auth: AuthDep):
     from positronic_ai.ops.ask import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
     if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
         return _run(PROJECT_DIR, req.object_name, brains=[MAIL_BRAIN])
-    return _run(PROJECT_DIR, req.object_name)
+    brains = _scoped_brains(auth, None)
+    return _run(PROJECT_DIR, req.object_name, brains=brains)
 
 
 @app.post("/brain-test")
-def brain_test(req: BrainTestRequest):
+def brain_test(req: BrainTestRequest, auth: AuthDep):
     from positronic_ai.ops.brain_test import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
-    return _run(PROJECT_DIR, brain=MAIL_BRAIN or sanitize_brain(req.brain),
-                k=max(1, int(req.k)))
+    brain = MAIL_BRAIN or sanitize_brain(req.brain)
+    _check_brain_allowed(auth, brain)
+    return _run(PROJECT_DIR, brain=brain, k=max(1, int(req.k)))
 
 
 @app.get("/info")
-def info():
+def info(auth: AuthDep):
     from positronic_ai.ops.info import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
+    if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
     out = _run(PROJECT_DIR)
     if MAIL_BRAIN:
         # Pinned instance: disclose only the served brain (never leak others).
         brains = out.get("brains") or {}
         out["brains"] = ({MAIL_BRAIN: brains[MAIL_BRAIN]}
                          if MAIL_BRAIN in brains else {})
+    allowed = auth.get("allowed_brains")
+    if allowed is not None:
+        brains = out.get("brains") or {}
+        out["brains"] = {k: v for k, v in brains.items() if k in allowed}
     return out
 
 
 @app.get("/stats")
-def stats():
+def stats(auth: AuthDep):
     from positronic_ai.ops.stats import run as _run
     if (refused := isolation_guard()) is not None:
         return refused
     if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
         return _run(PROJECT_DIR, brain=MAIL_BRAIN)
+    allowed = auth.get("allowed_brains")
+    if allowed is not None:
+        out: dict = {"brains": {}}
+        for name in sorted(allowed):
+            res = _run(PROJECT_DIR, brain=name)
+            out["brains"].update(res.get("brains") or {})
+        if not out["brains"]:
+            out["brains"]["_note"] = "(no authorized brains)"
+        return out
     return _run(PROJECT_DIR)
 
 
 @app.get("/vitals")
-def vitals():
+def vitals(auth: AuthDep):
     """Dashboard vitals: message count, db size, vision fires, threat
     breakdown, archive space. One call feeds the Thunderbird dashboard."""
     import contextlib
@@ -422,6 +578,8 @@ def vitals():
     from positronic_ai.ops.stats import run as _stats
     if (refused := isolation_guard()) is not None:
         return refused
+    if MAIL_BRAIN:
+        _check_brain_allowed(auth, MAIL_BRAIN)
     brain = MAIL_BRAIN
     out: dict = {"brain": brain, "episodes": 0, "db_mb": 0.0,
                  "vision_fires": 0, "threats": {}, "archive": {}}

@@ -37,8 +37,8 @@ fused and returned is well-defined.
   relevance is not a PEEP invariant.
 - **Not an MCP server.** There is no MCP transport anywhere (AGENTS.md).
 - **Not a multi-tenant identity provider.** PEEP may *consume* an authenticated
-  tenant identity; it must not invent one. (Today it does neither — see
-  PEEP-016.)
+  tenant identity (the verified JWT subject and optional `brains` claim); it
+  does not mint tokens or manage users.
 - **Not a mail-content log.** Bodies and attachments may be stored and
   archived; they must never be written to application logs.
 - **Not a legal-hold workflow engine.** Object Lock retention is a storage
@@ -57,7 +57,7 @@ fused and returned is well-defined.
 | `episode` table in `pai-core` (sqlite-wasm/Turso) | `pai-core` (`engine-*.ts`) | a **subset mirror**, not the server schema |
 | `_meta.brain_uuid` in `pai-core` | `pai-core` (`store.ts`) | same identity contract, different table name |
 | S3 archive objects / Object Lock | `positronic_ai/archive.py` | envelope + raw attachments |
-| tenant identity / authorization decision | **nobody today** | forbidden to pretend it exists; see PEEP-016 |
+| tenant identity / authorization decision | PEEP HTTP transport (`server/auth.py`, `app.py`) | verified HS256 JWT claims: `sub`, `exp`, optional `brains`; tokens are minted by the caller's IdP (PEEP-016) |
 | `sure-store` engine contract | **absent from this checkout** | do not write facts as if present |
 
 > **Naming discrepancy (must be resolved, not papered over).** The handover
@@ -146,7 +146,7 @@ with 200+`error`. This is PEEP-003, status `specified (NOT enforced)`.
 | `PEEP-013` | Federation/`recall`/`ask` never write episode content to a brain other than the one being read; a failing brain is skipped, never written. | safety | read-only `activate`/`SELECT`; skip on exception (`recall.py:109-111`, `ask.py:62-64`) | `tests/test_isolation.py` (cross-brain read) | implemented (DDL caveat, §7) |
 | `PEEP-014` | `pai-core` and the server return the same shape for shared operations, or the divergence is enumerated in §5.1. | compat | parity tests on pure fns; **no** data-shape parity test | `pai-core/tests/parity.test.ts` | specified (divergences exist) |
 | `PEEP-015` | The storage schema has one source per engine; dialect differences are explicit, not hidden. | compat | `engine-sqlite.ts:31-59`, `engine-turso.ts:51-85`; server schema in `memeng` | `store-conformance.test.ts` | specified (DDL duplicated) |
-| `PEEP-016` | Every read/write is authenticated and authorized before touching a brain; an unauthenticated caller cannot read or write. | security | **none** — no middleware/dependency/header check | `app.py` (no auth), `app.py:195-200` CORS | specified (NOT enforced) |
+| `PEEP-016` | Every read/write is authenticated and authorized before touching a brain; an unauthenticated caller cannot read or write. | security | Bearer HS256 JWT dependency on every route except `/health`; optional `brains` claim scoping; loopback bind default; explicit CORS allowlist, `allow_credentials=false` | `positronic_ai/server/auth.py`, `app.py`; `tests/test_server_auth.py` | tested (CI) |
 | `PEEP-017` | A pinned mail server serves exactly one brain; a client-supplied brain is ignored; a set-but-unusable pin refuses rather than fanning out. | security | `app.py:91-131,328-392` | `tests/test_isolation.py` (CI) | tested (CI target) |
 | `PEEP-018` | `remote_key` and S3 credentials never appear in a verb response or an application log. | security | `ops/config.py:33-45`; env-only S3 creds | `ops/config.py`; grep: no content logging | implemented |
 | `PEEP-019` | Retention is an explicit per-brain profile (`balanced|archival|long_term|short_term`), validated on load/save; `archival` requires `confirm`; `live=false` disables message ingest and prune. | safety | `config.py:29,65-111`; `ops/config.py:70-74`; `ingest.py:82-83` | `test_config.py`, `test_auto.py`, `test_prune.py` | tested |
@@ -156,7 +156,7 @@ with 200+`error`. This is PEEP-003, status `specified (NOT enforced)`.
 | `PEEP-023` | Uploads are bounded: ≤3 attachments, ≤8 MiB decoded each, ≤12 MiB encoded each, ≤50 000 chars extracted text total, filename ≤120 chars. | safety | `app.py:49-66,236-297`; `archive.py:53-54` | `test_server_ingest.py` (CI) | tested (CI) |
 | `PEEP-024` | `engram_tag` is pinned and reported; a brain's embed profile is stamped in `meta` and a silent model/dim change is refused. | compat | `config.py:31`; `engine.py:91-160` | `test_config.py`, `test_embed_profiles.py` | tested |
 | `PEEP-025` | The software is dual-licensed AGPL-3.0-or-later **or** a commercial waiver; every contribution requires the CLA. | licensing | `LICENSE`, `pyproject.toml:9`, `package.json:5`, file headers; `CLA.md` | files | implemented |
-| `PEEP-026` | `capture_user=false` (the default) prevents user-role messages from being stored. | privacy | **not read by `ops/ingest.run`** | `config.py:36,109-111` only; `ingest.py` ignores it | specified (NOT enforced) |
+| `PEEP-026` | `capture_user=false` (the default) prevents user-role messages from being stored. | privacy | `ops/ingest.run` refuses `role="user"` before opening the engine when `capture_user` is false (no write, no counter advance) | `positronic_ai/ops/ingest.py`; `tests/test_auto.py::test_capture_user_false_gates_user_role_ingest` | tested (CI) |
 | `PAI-001` | `planIngest` is pure: it decides (dedupe shape, conversion, table routing, threat, features) and writes nothing; hosts execute the plan. | safety | `ingest.ts:87-153` | `pai-core/tests/ingest.test.ts` | implemented (tests not in CI) |
 | `PAI-002` | `normalizeMessageId` is byte-identical to the server's `normalize_message_id` (trim; strip one outer `<>`; empty for falsy). | compat | `messageId.ts:29-36`; `ingest.py:35-42` | `parity.test.ts:94-101` | tested (local; not CI) |
 | `PAI-003` | `LocalBrain.ingest` checks the `message_id` index before insert and returns the original `episode_id` on duplicate. | safety | `store.ts:163-167` | `store.test.ts:92-113`, `store-conformance.test.ts:111-128` | tested (local; not CI) |
@@ -257,17 +257,20 @@ id: PEEP-016
 statement: >
   No read or write may occur before the caller is authenticated and authorized
   for the requested brain. An unauthenticated caller must not be able to list,
-  read, write, tag, or delete a brain.
+  read, write, tag, or delete a brain. Every route except GET /health requires
+  a Bearer HS256 JWT signed with POSITRONIC_JWT_SECRET (>=32 bytes) with an
+  unexpired exp and non-empty sub. An optional brains claim restricts every
+  route to those brains. The default bind is 127.0.0.1; CORS uses an explicit
+  allowlist (wildcard rejected) with allow_credentials=false.
 type: security
 enforcement:
-  - NONE. positronic_ai/server/app.py defines no auth dependency, middleware,
-    API-key check, session, or tenant identity.
-  - CORS is allow_origins=["*"] with allow_credentials=True (app.py:195-200).
+  - positronic_ai/server/auth.py (decode_jwt, claim_brains)
+  - positronic_ai/server/app.py (require_auth dependency, _check_brain_allowed,
+    _scoped_brains, _parse_cors_origins, SERVER_HOST default)
 evidence:
-  - positronic_ai/server/app.py (whole file)
-  - tests/test_isolation.py covers a deployment pin, not authn/authz
-status: specified
-failure: unauthenticated full read/write on the bound interface
+  - tests/test_server_auth.py
+status: tested
+failure: 401 unauthorized / 403 forbidden / 503 auth-unavailable; no data
 ```
 
 ## 6. Bounds and concurrency
@@ -323,8 +326,8 @@ Concurrency model:
 
 **No silent fallback may violate an invariant.** In particular: a failed
 archive must not report `archived:true`; a skipped brain must not be replaced
-by another brain's data; an unauthenticated caller must not be treated as a
-default tenant (today it is — PEEP-016).
+by another brain's data; an unauthenticated caller is rejected with 401 and
+never treated as a default tenant (PEEP-016).
 
 ## 8. Security, privacy, data classes, licensing
 
@@ -341,16 +344,23 @@ default tenant (today it is — PEEP-016).
 
 ### Security posture (honest)
 
-- **Authentication: absent.** No API key, bearer token, session, mTLS or
-  reverse-proxy contract is implemented. `0.0.0.0:8080` is the default bind.
-- **Authorization: absent.** Any caller may name any brain. Brain isolation is
-  a *deployment pin* (`POSITRONIC_MAIL_BRAIN`), not an authorization system.
-- **Tenant isolation:** holds only when the pin is set and valid; otherwise
-  `/recall` accepts a `brains` list and `/ingest` auto-provisions a named
-  brain. This is PEEP-017 (pin) vs PEEP-016 (no authn/authz).
-- **CORS:** `allow_origins=["*"]` + `allow_credentials=True` — browsers reject
-  credentialed wildcard, but the intent is permissive. Do not deploy
-  internet-facing without a proxy that terminates auth.
+- **Authentication:** every route except `GET /health` requires a Bearer
+  HS256 JWT (`POSITRONIC_JWT_SECRET`, >=32 bytes; optional issuer/audience
+  checks). Missing/invalid tokens return 401; an unconfigured or short secret
+  fails closed with 503 `auth-unavailable`. Default bind is `127.0.0.1:8080`.
+- **Authorization:** a token's optional `brains` claim restricts every route
+  to an explicit brain allowlist (single-brain routes require an allowed name;
+  multi-brain reads default to the allowed set; disallowed names return 403).
+  Brain isolation via `POSITRONIC_MAIL_BRAIN` is a second independent pin
+  (PEEP-017). Tokens without a `brains` claim may address any brain served by
+  the instance, so grant-scoped tokens are recommended for multi-brain hosts.
+- **Tenant isolation:** when a pin is set and valid, only that brain is served;
+  otherwise the optional per-token `brains` claim scopes callers. `/ingest`
+  still auto-provisions a named brain when the token is permitted to use it.
+- **CORS:** explicit `POSITRONIC_CORS_ORIGINS` allowlist (wildcards and
+  malformed origins rejected) or the localhost/extension regex default;
+  `allow_credentials=false`; methods limited to GET/POST/OPTIONS and headers
+  to Authorization/Content-Type.
 - **Secrets:** `remote_key` masked unless `--show-secrets`; S3 creds env-only;
   no content logging found.
 - **SQL:** the only raw-SQL surface (`query --sql`) is read-only and single
@@ -358,8 +368,10 @@ default tenant (today it is — PEEP-016).
 - **Path traversal:** brain names are slugged (`sanitize_brain`, 40 chars);
   archive segments are slugged and digest-suffixed; attachment filenames are
   reduced to basenames.
-- **`capture_user`:** documented as a privacy gate but **not read** by ingest
-  (PEEP-026). Treat user-role capture as always-on until fixed.
+- **`capture_user`:** defaults to `false` and is enforced by
+  `ops/ingest.run`: `role="user"` ingest returns
+  `{encoded:false, skipped:true, reason:"capture_user=false"}` before any
+  write, dedupe insert, or counter advance. Set it to `true` to opt in.
 - **Do not claim “hardened”.** Nothing here is penetration-tested.
 
 ### Licensing (explicit)
@@ -408,11 +420,13 @@ default tenant (today it is — PEEP-016).
 | Unit — tau/id | `tests/test_peep_conformance.py`, `pai-core/tests/store-conformance.test.ts` | yes |
 | Unit — federation | `tests/test_recall.py` | yes |
 | Integration — isolation | `tests/test_isolation.py` (FastAPI) | yes |
+| Adversarial — HTTP authn/authz, JWT, CORS | `tests/test_server_auth.py` | yes |
+| Privacy — capture_user gate | `tests/test_auto.py` | yes |
 | Integration — HTTP ingest/archive | `tests/test_server_ingest.py`, `tests/test_archive.py` | yes |
 | Unit — core parity | `pai-core/tests/parity.test.ts` | yes |
 | Conformance — data-shape parity | **missing** (D1–D3) | yes |
 | Property/fuzz — message-id, RRF ties, SQL guard | **missing** | yes |
-| Adversarial — authn/authz, SSRF, unbounded body/k | **missing** | yes |
+| Adversarial — SSRF, unbounded body/k | **missing** | yes |
 | Performance — fan-out, 38k-mail recall | manual runbook only | recommended |
 
 What actually ran in this session:
@@ -427,9 +441,14 @@ What actually ran in this session:
 - `npm ci && npm test` in `pai-core` → **42 passed, 1 skipped** (the skipped
   case is the sqlite-wasm durable-reopen test; Turso was installed and its
   conformance case ran). This is the first real run behind the `PAI-*` claims.
-- **Not run:** FastAPI-dependent tests (`fastapi` absent here — they run in CI).
-  **`pai-core` tests are still not wired into CI** (`ci.yml` runs pytest only),
-  so no `PAI-*` claim is CI-backed even though it is now locally green.
+- **Not run:** FastAPI-dependent tests at spec time (`fastapi` absent then — they
+  run in CI). **`pai-core` tests are still not wired into CI** (`ci.yml` runs
+  pytest only), so no `PAI-*` claim is CI-backed even though it is now locally
+  green.
+- **2026-12-15 (WO-2.6):** `POSITRONIC_BGE_URL=off python3 -m pytest -q` →
+  **304 passed, 4 skipped** (3 live-BGE tests plus the existing sqlite-wasm
+  skip); `ruff check positronic_ai/ tests/` clean. Includes
+  `tests/test_server_auth.py` and the `capture_user` gate regressions.
 
 Required for `hardened`: every row above green in CI, plus the missing
 data-shape parity, fuzz and adversarial suites. Until then the highest status
@@ -443,10 +462,10 @@ in this document is `tested`.
 | `OPEN-PEEP-002` | Where is the PEEP RFC, and what is its version? “Level 1” appears only in a test docstring. Add a versioned wire doc + `api_version`. | PEEP owner | next revision |
 | `OPEN-PEEP-003` | Publish the schema `brain_version`/`schema_version` migration and rollback runbook (currently engine-internal). | engine owner | before 1.0 |
 | `OPEN-PEEP-004` | Define a migration path between `pai-core` sqlite-wasm and Turso stores (or state “no migration, re-ingest”). | pai-core owner | before host GA |
-| `OPEN-PEEP-005` | Authn/authz design: API key vs session vs proxy-verified identity; per-tenant brain scoping; deny-by-default. | security | **blocking any network deploy** |
+| `OPEN-PEEP-005` | **Closed 2026-12-15** — Bearer HS256 JWT auth on every protected route, optional per-token `brains` scoping, loopback bind default, explicit CORS allowlist. | security | closed |
 | `OPEN-PEEP-006` | Third-party notices / SBOM for `memeng`, `sqlite-wasm`, Turso, `boto3`, `fastapi`; confirm AGPL compatibility for commercial distribution. | licensing | before commercial ship |
 | `OPEN-PEEP-007` | Should `archived:true` require `COMPLIANCE` (not merely any unexpired mode)? Today GOVERNANCE passes `_lock_proof`. | archive owner | before compliance claims |
-| `OPEN-PEEP-008` | `capture_user` is documented as a privacy gate but never read. Fix the read path or correct the docs (do not leave the false claim). | ingest owner | next patch |
+| `OPEN-PEEP-008` | **Closed 2026-12-15** — `ops/ingest.run` now gates `role="user"` on `capture_user` and fails closed before any write. | ingest owner | closed |
 | `OPEN-PEEP-009` | Add a data-shape parity suite for D1–D3 (ingest/duplicate/recall) against golden fixtures. | PEEP owner | next revision |
 | `OPEN-PEEP-010` | Cap HTTP body size, `recall.k`, federation fan-out, and add explicit embed/vision/S3 timeouts. | server owner | next patch |
 | `OPEN-PEEP-011` | Freeze the RRF tiebreak (e.g. `(-score, episode_id, brain)`) and test it. | recall owner | next revision |
@@ -459,4 +478,5 @@ in this document is `tested`.
 | 2026-11-30 | Initial invariant spec from repo evidence; brain empty (0 recalls); no `sure-store` found; auth/parity/privacy gaps recorded. | 0.1.0 |
 | 2026-12-01 | `OPEN-PEEP-013` closed. Root cause was the dependency pin, not the filter: `memeng@v0.3.1` predates the retrieval fix. Pinned to `54363da`; CI green at `147abab`; a clean venv with `POSITRONIC_BGE_URL=off` gives 252 passed, 3 skipped. | 0.1.1 |
 | 2026-12-01 | Handover and engine-pin references refreshed for the real checkout; no invariant changed. | 0.1.1 |
+| 2026-12-15 | WO-2.6: PEEP-016 enforced (Bearer HS256 JWT, optional `brains` claim scoping, loopback bind default, explicit CORS allowlist without credentials) and PEEP-026 enforced (`capture_user=false` gates user-role ingest). `tests/test_server_auth.py` + capture_user tests added; OPEN-PEEP-005/008 closed. | 0.1.2 |
 

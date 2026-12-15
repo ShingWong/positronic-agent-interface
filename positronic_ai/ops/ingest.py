@@ -81,6 +81,11 @@ def run(dir, text, *, brain=None, kind="message", arousal=0.5, subject=None,
     cfg = load_config(dir)
     if cfg.get("live") is False and kind == "message":
         return {"encoded": False, "reason": "live=false"}
+    # Privacy gate: capture_user defaults to false and must actually refuse
+    # user-role content before it touches the engine (no write, no counters).
+    if role == "user" and not cfg.get("capture_user", False):
+        return {"encoded": False, "skipped": True,
+                "reason": "capture_user=false"}
     name = brain or next(iter(cfg.get("brains", {})), None)
     if not name:
         raise ValueError("no brains configured — run positronic init")

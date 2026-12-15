@@ -5,8 +5,8 @@
 > (remote host; run brain calls there)
 > Brain: `positronic-agent-interface`
 > (`uuid 99acf2cc-b0ed-4008-8b08-c3f72bd24bb3`)
-> Wave: 3 · Status: specified; implementation started 2026-12-01
-> Baseline: `528e134`, CI green
+> Wave: 3 · Status: specified; WO-2.6 security blockers implemented 2026-12-15
+> Baseline: prior `e340f48`; WO-2.6 security fixes committed 2026-12-15
 
 ## Mission (as handed over)
 
@@ -189,10 +189,9 @@ superseded-recall test. Since then:
 - CI on `main` at `528e134`: green. A clean venv with
   `POSITRONIC_BGE_URL=off`: 252 passed, 3 skipped (the live-BGE tests).
 
-Still true and still blocking: no HTTP auth (`PEEP-016`), `capture_user` is a
-false privacy gate (`PEEP-026`), and there is no data-plane parity contract.
-The engine pin should become a tag once `positronic-engram` releases one that
-contains `54363da`.
+At 2026-12-01, still blocking: no HTTP auth (`PEEP-016`), `capture_user` was
+a false privacy gate (`PEEP-026`), and there was no data-plane parity contract.
+(WO-2.6 closed PEEP-016 and PEEP-026 — see the 2026-12-15 section below.)
 
 ## Files changed (spec pass)
 
@@ -224,3 +223,36 @@ baseline head, the verification command/result, and the change log here; then
 update `sure-master/spec/parts.yaml` and the hub record. Hub
 `spec/handovers/` and `spec/reviews/` are snapshots and are not edited for
 project progress.
+
+## Since the spec (2026-12-15) — WO-2.6 enterprise security blockers
+
+- **HUB-SEC-001 / PEEP-016 / OPEN-PEEP-005 — closed.** The HTTP transport now
+  requires a Bearer HS256 JWT on every route except `GET /health`
+  (`positronic_ai/server/auth.py`; dependency on every route in `app.py`).
+  Tokens must be signed with `POSITRONIC_JWT_SECRET` (>=32 bytes; unset/short
+  fails closed with 503 `auth-unavailable`), carry a non-empty `sub` and an
+  unexpired numeric `exp`, and are checked for optional `nbf`/`iat`, issuer and
+  audience. An optional `brains` claim is enforced as a per-token allowlist on
+  every brain route (403 outside it; multi-brain reads default to the allowed
+  set; metadata discloses only allowed brains). Default bind remains
+  `127.0.0.1`; `POSITRONIC_SERVER_HOST` is required to override it. CORS is an
+  explicit allowlist (`POSITRONIC_CORS_ORIGINS`) that rejects wildcard/malformed
+  origins, defaults to the localhost/extension regex, and always sets
+  `allow_credentials=false` with GET/POST/OPTIONS and Authorization/Content-Type.
+- **HUB-SEC-003 / PEEP-026 / OPEN-PEEP-008 — closed.** `ops/ingest.run` now
+  enforces `capture_user`: when false (the default), `role="user"` ingest
+  returns `{encoded:false, skipped:true, reason:"capture_user=false"}` before
+  opening the engine, writing, advancing counters, or recording a message-id.
+  Assistant-role ingest is unchanged, and the HTTP archive path skips gated
+  ingests.
+- **Regression coverage:** new `tests/test_server_auth.py` (401/503 fail-closed,
+  malformed/alg-none/tampered/expired/wrong-signature tokens, per-token brain
+  scoping, CORS wildcard rejection, bind default), plus capture_user fail-closed
+  tests in `tests/test_auto.py`. Existing server tests send a signed test JWT.
+- **Checks run** (remote checkout, system Python 3.13 with FastAPI/pytest):
+  `POSITRONIC_BGE_URL=off python3 -m pytest -q` → **304 passed, 4 skipped**;
+  `ruff check positronic_ai/ tests/` → clean.
+- Still open and outside WO-2.6: `PEEP-003` typed error envelope,
+  `PEEP-007` RRF tiebreak, `PEEP-014` data-plane parity, `OPEN-PEEP-010` HTTP
+  body/k/fan-out caps, and the other OPEN items; `pai-core` tests remain local
+  only.

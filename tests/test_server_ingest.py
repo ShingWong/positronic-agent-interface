@@ -28,6 +28,7 @@
 import base64
 import io
 import json
+import time
 import zipfile
 
 import pytest
@@ -36,8 +37,21 @@ from fastapi.testclient import TestClient
 from positronic_ai.brains import init_brain
 from positronic_ai.engine import open_engine
 from positronic_ai.server import app as srv
+from positronic_ai.server.auth import encode_jwt
 
 BRAIN = "postronic"
+TEST_SECRET = "unit-test-jwt-secret-0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def _jwt_secret(monkeypatch):
+    monkeypatch.setenv("POSITRONIC_JWT_SECRET", TEST_SECRET)
+
+
+def _headers():
+    token = encode_jwt(
+        {"sub": "test-user", "exp": int(time.time()) + 3600}, TEST_SECRET)
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _zip_with(*names: str) -> bytes:
@@ -60,7 +74,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "PROJECT_DIR", str(tmp_path))
     monkeypatch.delenv("POSITRONIC_MAIL_BRAIN", raising=False)
     monkeypatch.setattr(srv, "MAIL_BRAIN", None, raising=False)
-    return TestClient(srv.app)
+    return TestClient(srv.app, headers=_headers())
 
 
 def _stored_body(project_dir: str) -> str:
