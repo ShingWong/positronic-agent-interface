@@ -49,8 +49,8 @@ evidence_runs:
     python:
       - command: "POSITRONIC_BGE_URL=off python3 -m pytest -q"
         result: "304 passed, 4 skipped"
-      - command: "ruff check positronic_ai/ tests/"
-        result: "clean"
+      - command: "ruff check positronic_ai/server/auth.py tests/test_server_auth.py"
+        result: "clean (repo-wide pre-existing findings not in CI)"
 
 invariants:
   - id: PEEP-001

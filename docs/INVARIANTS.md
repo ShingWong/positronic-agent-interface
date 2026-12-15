@@ -447,8 +447,9 @@ What actually ran in this session:
   green.
 - **2026-12-15 (WO-2.6):** `POSITRONIC_BGE_URL=off python3 -m pytest -q` →
   **304 passed, 4 skipped** (3 live-BGE tests plus the existing sqlite-wasm
-  skip); `ruff check positronic_ai/ tests/` clean. Includes
-  `tests/test_server_auth.py` and the `capture_user` gate regressions.
+  skip); new auth/CORS tests are ruff-clean (repo has pre-existing ruff
+  findings and ruff is not a CI gate). Includes `tests/test_server_auth.py`
+  and the `capture_user` gate regressions.
 
 Required for `hardened`: every row above green in CI, plus the missing
 data-shape parity, fuzz and adversarial suites. Until then the highest status

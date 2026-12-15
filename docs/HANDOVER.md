@@ -250,8 +250,11 @@ project progress.
   scoping, CORS wildcard rejection, bind default), plus capture_user fail-closed
   tests in `tests/test_auto.py`. Existing server tests send a signed test JWT.
 - **Checks run** (remote checkout, system Python 3.13 with FastAPI/pytest):
-  `POSITRONIC_BGE_URL=off python3 -m pytest -q` → **304 passed, 4 skipped**;
-  `ruff check positronic_ai/ tests/` → clean.
+  `POSITRONIC_BGE_URL=off python3 -m pytest -q` → **304 passed, 4 skipped**.
+  Ruff on the new files (`positronic_ai/server/auth.py`,
+  `tests/test_server_auth.py`, modified `tests/test_*.py`) is clean; the repo
+  has 35 pre-existing findings elsewhere and 2 pre-existing findings in
+  `app.py` (not a CI gate).
 - Still open and outside WO-2.6: `PEEP-003` typed error envelope,
   `PEEP-007` RRF tiebreak, `PEEP-014` data-plane parity, `OPEN-PEEP-010` HTTP
   body/k/fan-out caps, and the other OPEN items; `pai-core` tests remain local
